@@ -22,17 +22,35 @@ check-out simulation in its stress mode (it stops at the first failure: seeds 0 
 1,500 end-to-end seeds from 200 (`ARMORY_E2E_FIRST`, added here): all 1,500 passed (980 s, on the
 upload and download changes, before the waiting fix).
 
-**Seed 47605 fails** (`ARMORY_SEED=47605 dotnet test tests/Armory.Core.Tests --filter
+**Seed 47605 failed** (`ARMORY_SEED=47605 dotnet test tests/Armory.Core.Tests --filter
 Seeded_explicit_checkout_scenarios`): "a save made without a check out became the shared
 version at step 27". The schedule: computer A removes `robot/gear.txt` (step 21); computer B
 saves `gear.txt` again, reviving it, with a torn journal write (24); B crashes inside a sync
 after taking the lock for the revival but before setting the read-only bit from it (26); the
-student clears the read-only bit and saves (27); the next pass shares that save as the revived
-file. B does hold the lock, as an add, so the question is whether a save made over a stale
-read-only bit, under a lock taken for an add, may be the add's content. Not changed: the
-simulation's invariants may only be strengthened, and the rule is a product decision. It
-needs a crash between two specific steps of a revival plus a forced save, about 1 in 47,000
-simulated runs.
+student clears the read-only bit and saves (27); the next pass shared that save as the revived
+file. About 1 in 47,000 simulated runs.
+
+**Fixed with the safe default (keep both saves).** `SyncInput.SavedPastReadOnly`: in Explicit
+mode, bytes saved past a read-only bit Armory set are always a kept copy (`ChangedWithoutCheckOut`,
+or `Conflict` when the shared version moved), then the shared version comes back when there is
+one; they are never uploaded, whatever lock this computer holds or was asked for. The engine sets
+`FileState.SavedPastReadOnlyHash` when the scan finds a file writable with changed bytes that was
+read-only when the last pass ended (`FileState.SeenReadOnly`, kept by the read-only rule) while the
+rule was last applied read-only. A file that was gone in between is a new file and is never marked
+(the first version of this check marked one, and `A_removed_name_is_revived_with_its_history`
+caught it). The mark is forgotten once the bytes change. The simulation passes the same
+mark, so its invariant is unchanged and seed 47605 passes.
+`CheckoutTests.Explicit_a_save_past_read_only_is_kept_and_never_shared` covers every changed
+route both ways (with the mark: never shared; without: still shared where it was); with the
+rule removed it fails, and `Test-DeliberateBreaks.ps1` has it as `save-past-read-only`.
+A second rare schedule, seed 372421 (`ARMORY_SEED=372421`, found by the stress run that
+stopped there, about 1 in 372,000), fails the same way before and after this change: "a shared
+version under a lock taken by Delete, not a check out or an add, at step 47". Not changed here:
+it needs its schedule read first, and whether a lock taken to remove a file may carry the next
+version is the same kind of product rule.
+
+Not driven end to end: the engine has no crash point between taking a lock and setting the bit,
+so the engine half was checked by the full end-to-end suite (every forced-save test) only.
 
 ## Seen, not built
 

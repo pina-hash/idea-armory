@@ -417,6 +417,45 @@ public sealed class CheckoutTests
         Assert.Equal([SyncActionKind.AcquireLockThenUpload], Kinds(Fixtures.Input with { LocalHash = "edit", IsOpen = open }));
     }
 
+    // Seed 47605 (0.6.5): bytes saved past a stale read-only bit are kept, never shared, whatever
+    // lock this device holds and whatever was asked (check in, an add, a re-add). Both saves survive:
+    // the shared version comes back when there is one, and the student's save is a kept copy.
+    [Theory]
+    [InlineData(false)][InlineData(true)]
+    public void Explicit_a_save_past_read_only_is_kept_and_never_shared(bool open)
+    {
+        var shared = 0;
+        foreach (var input in ChangedRoutes(Fixtures.Path()).Concat(ChangedRoutes(Fixtures.Path("robot/gear.SLDPRT"))).Where(i => i.IsOpen == open))
+        {
+            var flagged = input with { SavedPastReadOnly = true };
+            var steps = Steps(flagged);
+            Assert.DoesNotContain(steps, s => s.Kind is SyncActionKind.Upload or SyncActionKind.AcquireLockThenUpload);
+            if (steps is [(SyncActionKind.Refuse, _)]) continue; // the release gate refuses first, as for any save
+            Assert.Equal(SyncActionKind.SaveSideVersion, steps[0].Kind);
+            var live = input.Remote is { IsTombstone: false };
+            Assert.Equal(live ? 2 : 1, steps.Length);
+            if (live) Assert.Equal(Refresh(open), steps[1].Kind);
+            Assert.Equal(live, Reconciler.OpenMatters(flagged));
+            // The other direction: the same bytes without the mark are still shared on these routes.
+            if (Kinds(input).Any(k => k is SyncActionKind.Upload or SyncActionKind.AcquireLockThenUpload)) shared++;
+        }
+        Assert.True(shared > 0);
+        // The exact rows: a check in under this device's lock, an add, a re-add over a removal.
+        Assert.Equal([(SyncActionKind.Upload, (SideVersionReason?)null)],
+            Steps(Explicit with { LocalHash = "edit", Lock = LockOwnership.ThisDevice, IsOpen = open, Request = CheckoutRequest.CheckIn }));
+        Assert.Equal([(SyncActionKind.SaveSideVersion, SideVersionReason.ChangedWithoutCheckOut), (Refresh(open), null)],
+            Steps(Explicit with { LocalHash = "edit", Lock = LockOwnership.ThisDevice, IsOpen = open, Request = CheckoutRequest.CheckIn, SavedPastReadOnly = true }));
+        Assert.Equal([(SyncActionKind.SaveSideVersion, SideVersionReason.Conflict), (Refresh(open), null)],
+            Steps(Explicit with { LocalHash = "edit", Remote = Fixtures.Newer, Lock = LockOwnership.ThisDevice, IsOpen = open, SavedPastReadOnly = true }));
+        Assert.Equal([(SyncActionKind.SaveSideVersion, SideVersionReason.ChangedWithoutCheckOut)],
+            Steps(Explicit with { Base = Fixtures.Base, Remote = Removed, LocalHash = "edit", Lock = LockOwnership.ThisDevice, IsOpen = open, SavedPastReadOnly = true }));
+        Assert.Equal([(SyncActionKind.SaveSideVersion, SideVersionReason.ChangedWithoutCheckOut)],
+            Steps(Explicit with { Base = null, Remote = null, LocalHash = "edit", Lock = LockOwnership.ThisDevice, IsOpen = open, SavedPastReadOnly = true }));
+        // Automatic has no read-only bit and ignores the mark.
+        var automatic = Fixtures.Input with { LocalHash = "edit", IsOpen = open };
+        Assert.Equal(Kinds(automatic), Kinds(automatic with { SavedPastReadOnly = true }));
+    }
+
     // E1, ThisDevice rows.
     [Theory]
     [InlineData(false)][InlineData(true)]

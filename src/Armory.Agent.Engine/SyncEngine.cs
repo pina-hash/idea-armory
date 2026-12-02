@@ -1572,9 +1572,19 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 return null;
             }
         }
+        // Saved past the read-only bit (0.6.5): the file was read-only when the last pass ended and
+        // the rule was last applied read-only, yet the scan finds it writable with bytes that are
+        // not the shared ones. Only someone clearing the bit makes that (a file made again was gone
+        // in between, and Armory's own writes set the rule with the bit), so those bytes are kept,
+        // never shared, even under a lock this computer took since.
+        if (st.SeenReadOnly && localFile is { ReadOnly: false, Unread: false } && localHash != st.BaseHash && st.AppliedOwnership is { } applied &&
+            CheckoutRules.IsReadOnlyOnDisk(applied))
+            st.SavedPastReadOnlyHash = localHash;
+        else if (st.SavedPastReadOnlyHash is not null && st.SavedPastReadOnlyHash != localHash)
+            st.SavedPastReadOnlyHash = null;
         var input = new SyncInput(path, st.Base, localHash, remoteRevision, ownership, false, isOnline, st.BreakNotice,
             saved, new SolidWorksRelease(project.PinnedRelease), st.Preserved, GateModeFor(project, localHash),
-            CheckoutMode.Explicit, RequestOf(st, open: false));
+            CheckoutMode.Explicit, RequestOf(st, open: false), SavedPastReadOnly: localHash is not null && st.SavedPastReadOnlyHash == localHash);
         var matters = isOnline && (Reconciler.OpenMatters(input) || RequestOf(st, open: true) != input.Request);
         return new Prepared(key, path, input, st, project, remote.File, matters);
     }
