@@ -334,3 +334,26 @@ public sealed class DeskTrackingClientTests
         Assert.Empty(PeriodEnds.Parse("[]"));
     }
 }
+
+// 0.6.4 (idea-app 0476): a storage limit's 409 body is read; anything else is a plain refusal.
+public sealed class LimitRefusalReadingTests
+{
+    private static async Task<(string?, string?)> Read(string body, string type = "application/json")
+    {
+        using var response = new HttpResponseMessage(System.Net.HttpStatusCode.Conflict) { Content = new StringContent(body, System.Text.Encoding.UTF8, type) };
+        return await BlobClient.RefusalOfAsync(response, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task A_limit_body_gives_its_reason_and_words_and_anything_else_gives_nothing()
+    {
+        Assert.Equal(("daily_limit", "Try again tomorrow."), await Read("""{"error":"daily_limit","message":" Try again tomorrow. "}"""));
+        Assert.Equal(("project_full", null), await Read("""{"error":"project_full"}"""));
+        Assert.Equal((null, null), await Read("not json", "text/plain"));
+        Assert.Equal((null, null), await Read("[1,2]"));
+        Assert.Equal((null, null), await Read("""{"error":""}"""));
+        Assert.True(new BlobRefusedException(409, "x", "daily_limit").IsDailyLimit);
+        Assert.False(new BlobRefusedException(409, "x", "project_full").IsDailyLimit);
+        Assert.False(new BlobRefusedException(403, "x").IsProjectFull);
+    }
+}

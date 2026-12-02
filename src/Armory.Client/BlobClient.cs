@@ -10,9 +10,16 @@ using Armory.Telemetry;
 namespace Armory.Client;
 
 public sealed record BlobUrl(Uri Url, IReadOnlyDictionary<string, string> Headers, DateTimeOffset ExpiresAt, bool Exists);
-public sealed class BlobRefusedException(int status, string message) : ArmoryClientException(message)
+public sealed class BlobRefusedException(int status, string message, string? reason = null, string? words = null) : ArmoryClientException(message)
 {
     public int Status { get; } = status;
+    // idea-app 0476: a storage limit's refusal is a 409 with { error, message }. Reason is that
+    // error (project_full, daily_limit, too_large, or one this version does not know yet) and
+    // Words the site's own sentence; both are null for any other refusal.
+    public string? Reason { get; } = reason;
+    public string? Words { get; } = words;
+    public bool IsDailyLimit => Reason == "daily_limit";
+    public bool IsProjectFull => Reason == "project_full";
 }
 // One file's transfer did not go through this time (file storage refused it, it took too long,
 // or the bytes were cut off), while the connection itself works. Only that file waits for the
@@ -113,7 +120,11 @@ public sealed class BlobClient(HttpClient siteHttp, HttpClient storageHttp, Uri 
                 if (response.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout or HttpStatusCode.TooManyRequests)
                     throw new ArmoryOfflineException($"Armory file storage is not available right now ({(int)response.StatusCode}).");
                 if (!response.IsSuccessStatusCode)
-                    throw new BlobRefusedException((int)response.StatusCode, $"ideabosco.com refused the file transfer ({(int)response.StatusCode}).");
+                {
+                    var (reason, words) = response.StatusCode == HttpStatusCode.Conflict ? await RefusalOfAsync(response, ct) : (null, null);
+                    throw new BlobRefusedException((int)response.StatusCode,
+                        $"ideabosco.com refused the file transfer ({(int)response.StatusCode}{(reason is null ? "" : ", " + reason)}).", reason, words);
+                }
                 Answer? answer;
                 try { answer = await response.Content.ReadFromJsonAsync<Answer>(new JsonSerializerOptions(JsonSerializerDefaults.Web), ct); }
                 catch (JsonException error) { throw new ArmoryOfflineException("ideabosco.com sent an unreadable answer.", error); }
@@ -123,6 +134,22 @@ public sealed class BlobClient(HttpClient siteHttp, HttpClient storageHttp, Uri 
             }
         }
     }
+
+    // A 409's { error, message }, read as far as it can be: a body that is not that shape gives
+    // nulls, and the refusal stands as a plain one.
+    internal static async Task<(string? Reason, string? Words)> RefusalOfAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            var body = await response.Content.ReadFromJsonAsync<RefusalBody>(new JsonSerializerOptions(JsonSerializerDefaults.Web), ct);
+            var reason = body?.Error?.Trim();
+            return (string.IsNullOrEmpty(reason) || reason.Length > 64 ? null : reason, string.IsNullOrWhiteSpace(body?.Message) ? null : body.Message.Trim());
+        }
+        catch (Exception error) when (error is JsonException or NotSupportedException or HttpRequestException or InvalidOperationException ||
+                                     (error is TaskCanceledException && !ct.IsCancellationRequested)) { return (null, null); }
+    }
+
+    private sealed record RefusalBody(string? Error, string? Message);
 
     // Returns false when storage already held the object, so nothing was sent (and nothing is
     // reported). progress receives the bytes sent so far: 0 when sending starts, then the running

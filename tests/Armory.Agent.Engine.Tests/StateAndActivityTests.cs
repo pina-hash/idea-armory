@@ -207,6 +207,7 @@ public sealed class StateAndActivityTests
         if (type == typeof(int)) return (int)current! + 1;
         if (type == typeof(int?)) return ((int?)current ?? 2024) + 1;
         if (type == typeof(bool)) return !(bool)current!;
+        if (type == typeof(DateTimeOffset?)) return ((DateTimeOffset?)current ?? DateTimeOffset.UnixEpoch).AddHours(1);
         if (type == typeof(LockOwnership?)) return current is LockOwnership.ThisDevice ? LockOwnership.Free : LockOwnership.ThisDevice;
         if (type == typeof(CheckoutRequest)) return (CheckoutRequest)current! == CheckoutRequest.CheckIn ? CheckoutRequest.Undo : CheckoutRequest.CheckIn;
         if (type == typeof(KnownLock)) return new KnownLock("a@b.c", Guid.NewGuid(), "PC", DateTimeOffset.UnixEpoch);

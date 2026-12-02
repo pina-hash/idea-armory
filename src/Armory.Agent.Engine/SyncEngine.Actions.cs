@@ -449,7 +449,13 @@ public sealed partial class SyncEngine
                     : "The server didn't accept it this time. Armory tries again by itself.", error.Message, $"Armory couldn't finish a change to {NameOf(st.Path)}");
                 result = false;
             }
-            else { SetRefusal(st, RefusedKind, PlainRefusal(error, state.Projects.GetValueOrDefault(st.ProjectId))); result = false; }
+            else
+            {
+                SetRefusal(st, RefusedKind, PlainRefusal(error, state.Projects.GetValueOrDefault(st.ProjectId)));
+                // A storage limit is asked about again only after it can have changed (WaitUntil).
+                if (error is BlobRefusedException limit && LimitWait(limit) is { } wait) st.WaitUntil = deps.Clock.GetUtcNow() + wait;
+                result = false;
+            }
             MarkDirty();
             return result;
         }
@@ -461,9 +467,24 @@ public sealed partial class SyncEngine
 
     // A refusal in the window's words. The server's own message is for the log only: it can
     // name things a student never sees (a vault, a lock, an RPC).
-    private static string PlainRefusal(Exception error, ProjectState? project) => error switch
+    // idea-app 0476's limits count over a rolling day, so a person's daily limit has room again
+    // within a day; a full project has room as soon as a teacher clears some, so it waits an hour.
+    internal static readonly TimeSpan DailyLimitWait = TimeSpan.FromDays(1), ProjectFullWait = TimeSpan.FromHours(1);
+
+    internal static TimeSpan? LimitWait(BlobRefusedException error)
+        => error.IsDailyLimit ? DailyLimitWait : error.IsProjectFull ? ProjectFullWait : null;
+
+    internal static string PlainRefusal(Exception error, ProjectState? project) => error switch
     {
         BlobRefusedException { Status: 403 } => "Armory wouldn't take this file: you may no longer be in this project. Ask your CAD lead.",
+        // The site's own sentences for these were written for its upload page ("from the website",
+        // "Add it from the Windows app"), so this window says them in its own words.
+        BlobRefusedException { IsDailyLimit: true } =>
+            "You added a lot to Armory today, so this file waits on this computer. Armory tries it again tomorrow by itself.",
+        BlobRefusedException { IsProjectFull: true } =>
+            $"{project?.Name ?? "This project"} is full, so this file stays on this computer. Ask your teacher to make room.",
+        BlobRefusedException { Reason: "too_large" } => "This file is too big for Armory. It stays on this computer.",
+        BlobRefusedException { Words: { } words } when PlainSentence(words) => words + " It stays on this computer.",
         BlobRefusedException => "Armory wouldn't take this file. It stays on this computer.",
         // idea-app 0319: a classmate's or another team's folder, said in the server's own words.
         ArmoryRpcException { IsNotYourFolder: true } rpc => FolderRefusalWords(rpc),
@@ -486,9 +507,16 @@ public sealed partial class SyncEngine
         if (error.IsNotMember) return "You're no longer in this project.";
         if (error.IsForbidden) return "You don't have permission to do that in this project.";
         var words = error.Message?.Trim() ?? "";
-        return words.Length > 1 && char.IsUpper(words[0]) && words[^1] is '.' or '!' or '?' && !words.Contains('_') &&
-               !words.Contains("failed with", StringComparison.OrdinalIgnoreCase) && !words.Contains("permission denied", StringComparison.OrdinalIgnoreCase)
-            ? words : fallback;
+        return PlainSentence(words) ? words : fallback;
+    }
+
+    // A sentence written for a person: a capital first, an ending mark, and nothing of the
+    // machinery in it (a function name, "failed with 500", a database's own words).
+    internal static bool PlainSentence(string? words)
+    {
+        words = words?.Trim() ?? "";
+        return words.Length > 1 && words.Length <= 240 && char.IsUpper(words[0]) && words[^1] is '.' or '!' or '?' && !words.Contains('_') &&
+               !words.Contains("failed with", StringComparison.OrdinalIgnoreCase) && !words.Contains("permission denied", StringComparison.OrdinalIgnoreCase);
     }
 
     // The PT403 text is written for the student and carries no address; a blank one gets the rule in words.
