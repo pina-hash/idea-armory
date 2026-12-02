@@ -2560,7 +2560,7 @@
 			html += '<p class="group-help">No other project has that in its name.</p>';
 		if (many && !findText && archivedCount)
 			html += '<div class="folder-keys">' + key({ action: 'showArchived', key: 'show-archived', word: ui.showArchived ? 'Hide archived projects' : 'Show ' + plural(archivedCount, 'archived project', 'archived projects'),
-				tip: 'Archived projects no longer update. Their folders stay on this computer.' }) + '</div>';
+				tip: 'Old projects do not change now. Their files stay on this computer.' }) + '</div>';
 		var p = place.project;
 		if (p.archived) {
 			// Check outs are kept when a project is archived (D8): say how many are mine and
