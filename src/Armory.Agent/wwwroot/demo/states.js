@@ -208,8 +208,10 @@
 		var list = PROJECTS.slice();
 		if (opts.archived) list.push(ARCHIVED);
 		// A teacher in every class project (note c07dae36): many more, a few archived.
-		(opts.classes || []).forEach(function (name, i) {
-			list.push({ id: 'proj-class-' + i, name: name, role: 'instructor', folders: [''], archived: /2025/.test(name) });
+		// Each is a name, or [name, the class it follows] (0.6.5, idea-app 0478).
+		(opts.classes || []).forEach(function (entry, i) {
+			var name = Array.isArray(entry) ? entry[0] : entry, cls = Array.isArray(entry) ? entry[1] : null;
+			list.push({ id: 'proj-class-' + i, name: name, role: 'instructor', folders: [''], archived: /2025/.test(name), className: cls });
 		});
 		var catalog = CATALOG.concat(opts.files || []);
 		return list.map(function (p) {
@@ -223,6 +225,8 @@
 				canTakeBack: lead,
 				pinnedRelease: 2025,
 				newerThanPinCount: 0,
+				className: p.className || null,
+				classId: p.className ? 'class-' + p.className.toLowerCase().replace(/\W+/g, '-') : null,
 				folders: folders.map(function (folder) {
 					var files = catalog
 						.filter(function (e) {
@@ -766,11 +770,14 @@
 		},
 
 		manyProjects: {
-			label: 'A teacher in every class project: a box finds one, and archived projects fold away',
+			label: 'A teacher in every class project: grouped by class, a box finds one, and archived projects fold away',
 			screens: ['home'],
 			params: { at: 'browser' },
-			view: signedIn({ sync: SYNCED, changes: shared({}), opts: { archived: true, classes: ['IDEA 100 Section 1', 'IDEA 100 Section 3', 'IDEA 209H Block 2', 'IDEA 209H Block 3', 'IDEA 209H Block 4',
-				'Launcher B2 Team 1', 'Launcher B2 Team 2', 'Launcher B3 Team 1', 'Launcher B3 Team 2', 'Launcher B3 Team 3', 'Blade Team 1', 'Blade Team 2', 'IDEA 100 Section 2 (2025)', 'IDEA 209H Block 1 (2025)'] } })
+			view: signedIn({ sync: SYNCED, changes: shared({}), opts: { archived: true, classes: [['IDEA 100 Section 1', 'IDEA100 Section 1'], ['IDEA 100 Section 3', 'IDEA100 Section 3'],
+				['IDEA 209H Block 2', 'IDEA209H Block 2'], ['IDEA 209H Block 3', 'IDEA209H Block 3'], ['IDEA 209H Block 4', 'IDEA209H Block 4'],
+				['Launcher B2 Team 1', 'IDEA209H Block 2'], ['Launcher B2 Team 2', 'IDEA209H Block 2'], ['Launcher B3 Team 1', 'IDEA209H Block 3'],
+				['Launcher B3 Team 2', 'IDEA209H Block 3'], ['Launcher B3 Team 3', 'IDEA209H Block 3'], ['Blade Team 1', 'IDEA100 Section 1'], ['Blade Team 2', 'IDEA100 Section 1'],
+				['IDEA 100 Section 2 (2025)', 'IDEA100 Section 2'], ['IDEA 209H Block 1 (2025)', 'IDEA209H Block 1']] } })
 		},
 
 		archivedProject: {

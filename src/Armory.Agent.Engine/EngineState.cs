@@ -308,6 +308,10 @@ internal sealed class ProjectState
     // The server's can_take_back (v0.3, 0233: mentor, CAD lead, or site admin), or null from a
     // server that does not send it.
     public bool? TakeBack { get; set; }
+    // 0.6.5 (idea-app 0478, note c07dae36): the class this project follows, as the website names
+    // it, and its section's id; null for a project that follows no class. The window groups by it.
+    public string? ClassName { get; set; }
+    public Guid? ClassId { get; set; }
     // v0.3: when the project was deleted forever (armory_project_purged). Its folder and records
     // leave this computer (its files to Armory's recovery folder), then the project is forgotten.
     public DateTimeOffset? PurgedAt { get; set; }

@@ -5264,6 +5264,15 @@ body[data-tutorial] dialog.housing { padding-bottom: 50vh; }
 .upload-help { padding: 8px 12px; }
 .move-fields { display: grid; gap: 8px; max-width: 100%; }
 
+/* 0.6.5 (note c07dae36): a class's name above its projects. */
+.pad-group-label {
+	margin: var(--space-2) 0 0 3px;
+	color: var(--plate-caption);
+}
+:is(.section-label, .project-find) + .pad-group-label {
+	margin-top: 0;
+}
+
 /* 0.6.2 (note c07dae36): the box that finds one project among many. */
 .project-find {
 	display: grid;
