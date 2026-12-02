@@ -275,6 +275,18 @@ public sealed class GlitchRuleTests
         Assert.Null(detector.Inspect(Next(r => r.PassEnd("loop", true, 3_134_550, 0, 0, 0, 0))));
         Assert.Null(detector.Inspect(Next(r => r.PassStart("loop"))));
         Assert.Equal(GlitchKinds.SlowPass, detector.Inspect(Next(r => r.PassEnd("loop", true, 74_000, 0, 0, 0, 0)))?.Kind);
+        // dea68d90 (IDEA-06, Dec 2): "going to sleep", then a pass starts as Windows suspends
+        // Armory, and the pass ends 1,490 s later before the wake is delivered. Not slow, and
+        // neither is a pass that starts after the suspend and ends after the wake.
+        Assert.Null(detector.Inspect(Next(r => r.Power("suspend"))));
+        Assert.Null(detector.Inspect(Next(r => r.PassStart("loop"))));
+        Assert.Null(detector.Inspect(Next(r => r.PassEnd("loop", true, 1_490_355, 0, 0, 0, 0))));
+        Assert.Null(detector.Inspect(Next(r => r.PassStart("loop"))));
+        Assert.Null(detector.Inspect(Next(r => r.Power("resume"))));
+        Assert.Null(detector.Inspect(Next(r => r.PassEnd("loop", true, 1_490_355, 0, 0, 0, 0))));
+        // Awake again: a slow pass is a slow pass.
+        Assert.Null(detector.Inspect(Next(r => r.PassStart("loop"))));
+        Assert.Equal(GlitchKinds.SlowPass, detector.Inspect(Next(r => r.PassEnd("loop", true, 74_000, 0, 0, 0, 0)))?.Kind);
         var power = FlightJson.Event(Next(r => r.Power("resume")), DateTimeOffset.UnixEpoch);
         Assert.Equal("power", (string?)power["kind"]);
         Assert.Equal("resume", (string?)power["mode"]);

@@ -89,4 +89,39 @@ public sealed class LockWaitTests
         Assert.Equal(["waiting: " + Mine + ": let go"], Lines("waiting: ").Skip(1).ToArray());
         Assert.Equal(Hash("my blade"), await t.CurrentHash(await t.FileId("matthew body design 1.SLDPRT")));
     }
+
+    // 0.6.5 (slowPass dea68d90, IDEA-06, Dec 2): a held file that a pass ACTS on (a newer team
+    // version it can't put in place while SolidWorks has it open) waited, and the same pass then
+    // wrote "let go" for it, because the unit finished without an error. 290 lines in twelve
+    // minutes, and the wait's age started over each time, so the pass after it was always 3
+    // seconds away. It is logged once, stays waiting, and its passes slow down.
+    [PostgresFact]
+    public async Task A_held_file_a_pass_acts_on_waits_once_and_is_not_let_go_until_it_is()
+    {
+        await using var t = await TeamAsync();
+        t.A.Write(Template, "template v1");
+        await t.A.SyncAsync();
+        await t.B.SyncAsync();
+        Assert.True((await t.B.CheckOutAsync(Template)).Ok);
+        t.B.Save(Template, "template v2");
+        Assert.True((await t.B.CheckInAsync(Template)).Ok);
+        await t.B.SyncAsync();
+        t.A.Disk.HoldUnreadable(Template); // SolidWorks has the old one open
+        await t.A.SyncTimesAsync(6);
+        string[] Lines() { lock (t.A.Logged) return t.A.Logged.Where(l => l.StartsWith("waiting: ", StringComparison.Ordinal) && l.Contains(Template, StringComparison.Ordinal)).ToArray(); }
+        Assert.Single(Lines());
+        Assert.DoesNotContain(Lines(), l => l.EndsWith(": let go", StringComparison.Ordinal));
+        Assert.Contains(t.A.Engine.View.Notices, n => n.Kind == NoticeKinds.LockWait);
+        Assert.Equal("template v1", t.A.Text(Template));
+        // Waiting a while: the next pass is not 3 seconds away any more.
+        t.A.Clock.Advance(TimeSpan.FromMinutes(3));
+        await t.A.SyncAsync();
+        Assert.Single(Lines());
+        // Let go: the newer version lands, and "let go" is written once.
+        t.A.Disk.Unhold(Template);
+        await t.A.SyncTimesAsync(2);
+        Assert.Equal("template v2", t.A.Text(Template));
+        Assert.Equal([": let go"], Lines().Skip(1).Select(l => l[^8..]).ToArray());
+        Assert.DoesNotContain(t.A.Engine.View.Notices, n => n.Kind == NoticeKinds.LockWait);
+    }
 }

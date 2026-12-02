@@ -920,7 +920,14 @@ public sealed partial class SyncEngine : IAsyncDisposable
         if (deps.Log is { } log)
             foreach (var problem in problems.Where(p => !loggedProblems.Contains(p) && !waitProblems.Contains(p))) log("sync: " + problem);
         loggedProblems.UnionWith(problems);
-        if (passScope is null) loggedProblems.IntersectWith(problems);
+        if (passScope is null)
+        {
+            loggedProblems.IntersectWith(problems);
+            // A whole pass that never waited for a file is past its wait, even when no plan ran
+            // for it (the program let go and nothing changed): its wait ends here, once.
+            foreach (var path in lockWaits.Keys.Where(p => !waitedThisPass.Contains(p)).ToArray()) LockReleased(path);
+            waitedThisPass.Clear();
+        }
         waitProblems.Clear();
     }
 
@@ -1717,9 +1724,16 @@ public sealed partial class SyncEngine : IAsyncDisposable
             }
             try
             {
+                waitedNow.Remove(planned.Key);
                 await ExecutePlannedAsync(planned, ct);
-                if (failedFiles.Count > 0 && failedFiles.Remove(planned.Key)) flight?.FileRecovered(planned.Key);
-                if (lockWaits.Count > 0) LockReleased(planned.Key);
+                // A plan that ended without an error may still have waited for the program holding
+                // the file (LockWait inside an action), or this pass's scan found it held and the
+                // plan could do nothing with it: either way it is still held, not let go.
+                if (!waitedNow.Remove(planned.Key) && !scanHeld.Contains(planned.Key))
+                {
+                    if (failedFiles.Count > 0 && failedFiles.Remove(planned.Key)) flight?.FileRecovered(planned.Key);
+                    if (lockWaits.Count > 0) LockReleased(planned.Key);
+                }
             }
             // Signed out during the pass: a stop like going offline, never this file's problem.
             catch (Exception error) when (Stopped(error)) { online = false; }
@@ -2103,6 +2117,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
     // the first time (never FileFailed, so no repeatedFailure incident), and a pass soon after.
     private void LockWait(string path, string raw, string? detail = null)
     {
+        waitedNow.Add(path);
+        waitedThisPass.Add(path);
         var name = NameOf(path);
         if (!lockWaits.ContainsKey(path))
         {
@@ -2135,6 +2151,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
         Problem(NoticeKinds.CantRead, path, "Armory couldn't make it read-only or writable yet. Close any program that might be using it. Armory tries again by itself.", raw);
     }
+
+    // Files whose plan, running now, waited for the program holding them (RunUnitAsync).
+    private readonly HashSet<string> waitedNow = new(StringComparer.OrdinalIgnoreCase);
+    // Files that waited since the last whole pass ended (LogNewProblems).
+    private readonly HashSet<string> waitedThisPass = new(StringComparer.OrdinalIgnoreCase);
 
     // A file that waited went through, or is gone: it waits no more.
     private void LockReleased(string path)
