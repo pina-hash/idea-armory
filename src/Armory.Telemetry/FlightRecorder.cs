@@ -104,7 +104,20 @@ public sealed class FlightRecorder
 
     // One server call: its name, how long, and its answer (an HTTP status, or 0 with an error
     // code such as "offline"). Never a token or a body.
-    public void Rpc(string name, long ms, int status, string? error) => Write(FlightKind.Rpc, name, null, error, error is null, status, ms);
+    public void Rpc(string name, long ms, int status, string? error)
+    {
+        // 0.6.2: what each failure since the last availability event says about where it failed.
+        if (error == NoNetwork) Interlocked.Increment(ref localFailures);
+        else if (error is not null && status == 0 && error != "canceled" && error != "signedOut") Interlocked.Increment(ref serverFailures);
+        Write(FlightKind.Rpc, name, null, error, error is null, status, ms);
+    }
+
+    // The error an RPC records when this computer could not look up the server's name or had no
+    // route to it: the server was never asked (Armory.Client's ArmoryOfflineException.ThisComputer).
+    public const string NoNetwork = "noNetwork";
+    // The detail of a failed availability event when every failure behind it was NoNetwork.
+    public const string ThisComputer = "thisComputer";
+    private int localFailures, serverFailures;
 
     // One storage transfer ("upload" or "download"): its size, how long, and how it ended.
     public void Transfer(string direction, long bytes, long ms, bool ok, int status, string? error)
@@ -154,7 +167,14 @@ public sealed class FlightRecorder
     public void Power(string mode) => Write(FlightKind.Power, mode, null, null, true);
 
     // The result of a whole pass, so one healthy RPC cannot end an outage of another service.
-    public void ServerAvailability(bool online) => Write(FlightKind.ServerAvailability, null, null, null, online);
+    // 0.6.2: a failed one whose every failed call since the last one was NoNetwork carries the
+    // detail ThisComputer: the server was never asked, so it says nothing about the server.
+    public void ServerAvailability(bool online)
+    {
+        var local = Interlocked.Exchange(ref localFailures, 0);
+        var server = Interlocked.Exchange(ref serverFailures, 0);
+        Write(FlightKind.ServerAvailability, null, null, !online && local > 0 && server == 0 ? ThisComputer : null, online);
+    }
 
     private void Write(FlightKind kind, string? name, string? target, string? detail, bool ok, int status = 0, long ms = 0, long bytes = 0,
         int count = 0, int count2 = 0, int count3 = 0, int count4 = 0, string? stack = null, bool fatal = false)

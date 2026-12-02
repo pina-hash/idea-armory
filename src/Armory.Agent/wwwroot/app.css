@@ -1633,8 +1633,11 @@ dialog .plate-title::after {
 	scrollbar-width: thin;
 	scrollbar-color: var(--plate-accent) transparent;
 }
+/* 0.6.2 (notes 0cb0f0e4, c3d71c7e): on a 1920x1080 lab monitor at 125% the window is 1536 px
+   wide, and a 76rem page left a 160 px strip on each side while the file list wrapped and sank
+   below the fold. The page now uses the window up to a very wide monitor. */
 .screen-root {
-	max-width: 76rem;
+	max-width: 120rem;
 	margin: 0 auto;
 }
 
@@ -3602,17 +3605,34 @@ dialog.housing > .title-bar {
 	flex-wrap: wrap;
 	gap: var(--space-2);
 }
+/* 0.6.2: the search, the type, the order and the view share one row in a wide window, as in
+   File Explorer, so the files themselves start near the top. They wrap in a narrow one. */
 .file-order-fields {
 	display: flex;
 	flex-wrap: wrap;
+	align-items: flex-end;
 	gap: var(--space-2);
 }
 .file-order-fields > div {
 	flex: 1 1 10rem;
 	min-width: 0;
 }
-.file-order-fields > div:last-child {
+.file-order-fields > .file-find {
+	flex: 3 1 16rem;
+}
+.file-order-fields > .file-sort {
 	flex-basis: 15rem;
+}
+.file-order-fields > .file-view {
+	flex: 0 0 auto;
+	display: flex;
+	gap: var(--space-2);
+}
+.file-find-head {
+	display: flex;
+	justify-content: space-between;
+	gap: var(--space-2);
+	padding-right: var(--space-2);
 }
 .key.tool {
 	padding: 0.55rem 0.85rem;
@@ -5243,3 +5263,11 @@ body[data-tutorial] dialog.housing { padding-bottom: 50vh; }
 [data-move-over='true'] { outline: 3px solid var(--plate-ink); outline-offset: -3px; }
 .upload-help { padding: 8px 12px; }
 .move-fields { display: grid; gap: 8px; max-width: 100%; }
+
+/* 0.6.2 (note c07dae36): the box that finds one project among many. */
+.project-find {
+	display: grid;
+	gap: 0.35rem;
+	max-width: 28rem;
+	margin-bottom: var(--space-2);
+}

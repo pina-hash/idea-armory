@@ -207,6 +207,10 @@
 		opts = opts || {};
 		var list = PROJECTS.slice();
 		if (opts.archived) list.push(ARCHIVED);
+		// A teacher in every class project (note c07dae36): many more, a few archived.
+		(opts.classes || []).forEach(function (name, i) {
+			list.push({ id: 'proj-class-' + i, name: name, role: 'instructor', folders: [''], archived: /2025/.test(name) });
+		});
 		var catalog = CATALOG.concat(opts.files || []);
 		return list.map(function (p) {
 			var lead = !!opts.lead && p.id === 'proj-robot-2027';
@@ -214,7 +218,7 @@
 			var project = {
 				id: p.id,
 				name: p.name,
-				archived: p === ARCHIVED,
+				archived: p === ARCHIVED || !!p.archived,
 				role: lead ? 'mentor' : p.role,
 				canTakeBack: lead,
 				pinnedRelease: 2025,
@@ -759,6 +763,14 @@
 				],
 				changes: shared({})
 			})
+		},
+
+		manyProjects: {
+			label: 'A teacher in every class project: a box finds one, and archived projects fold away',
+			screens: ['home'],
+			params: { at: 'browser' },
+			view: signedIn({ sync: SYNCED, changes: shared({}), opts: { archived: true, classes: ['IDEA 100 Section 1', 'IDEA 100 Section 3', 'IDEA 209H Block 2', 'IDEA 209H Block 3', 'IDEA 209H Block 4',
+				'Launcher B2 Team 1', 'Launcher B2 Team 2', 'Launcher B3 Team 1', 'Launcher B3 Team 2', 'Launcher B3 Team 3', 'Blade Team 1', 'Blade Team 2', 'IDEA 100 Section 2 (2025)', 'IDEA 209H Block 1 (2025)'] } })
 		},
 
 		archivedProject: {

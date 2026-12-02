@@ -24,7 +24,7 @@ internal sealed partial class TrayApp : ApplicationContext
     private readonly ToolStripMenuItem vaultItem;
     // A shared computer (docs/agent/PROFILES.md): "Using Armory: Jordan Reyes", never a button.
     private readonly ToolStripMenuItem usingItem;
-    // 0.4.0: "Armory 0.4.1 is ready. It starts the next time Armory opens." (Updates.cs), never a button.
+    // 0.4.0: "Armory 0.4.1 is ready. It starts by itself the next time nobody is using Armory." (Updates.cs), never a button.
     private readonly ToolStripMenuItem updateItem;
     private readonly Updater updater;
     private readonly Control marshal;
@@ -98,6 +98,26 @@ internal sealed partial class TrayApp : ApplicationContext
             updateItem.Visible = true;
         }));
         updater.Start();
+        restartTimer = new System.Windows.Forms.Timer { Interval = (int)Updates.RestartCheckEvery.TotalMilliseconds };
+        restartTimer.Tick += (_, _) => RestartIfIdle();
+        restartTimer.Start();
+    }
+
+    // 0.6.2: a downloaded update restarts Armory by itself once nobody is using it (Updates.RestartNow).
+    private readonly System.Windows.Forms.Timer restartTimer;
+
+    private void RestartIfIdle()
+    {
+        if (quitting || updater.Waiting is not { } version) return;
+        bool solidWorks;
+        try { solidWorks = System.Diagnostics.Process.GetProcessesByName("SLDWORKS").Length > 0; }
+        catch (InvalidOperationException) { solidWorks = true; }
+        var view = host.View;
+        var state = new Updates.RestartState(TimeSpan.FromMilliseconds(Environment.TickCount64 - updater.WaitingSince), WindowShowing && !locked, solidWorks,
+            host.Blobs.ActiveTransfers > 0 || view.Sync.State == SyncStates.Syncing, view.Sync.PendingCount, host.IsPaused, quitting);
+        if (!Updates.RestartNow(state)) return;
+        log.Info("updates: nobody is using Armory, so it closes for a moment to start Armory " + version);
+        Quit(restartForUpdate: true);
     }
 
     private async Task StartAsync(bool background)
@@ -255,7 +275,9 @@ internal sealed partial class TrayApp : ApplicationContext
         if (answer == DialogResult.Yes) host.SignOut();
     }
 
-    internal async void Quit()
+    internal void Quit() => Quit(restartForUpdate: false);
+
+    internal async void Quit(bool restartForUpdate)
     {
         if (quitting) return;
         quitting = true;
@@ -267,7 +289,7 @@ internal sealed partial class TrayApp : ApplicationContext
         try { await host.DisposeAsync(); }
         catch (Exception error) when (error is not OutOfMemoryException) { log.Error("stop failed", error); }
         // A downloaded update goes on as this process ends (0.4.0).
-        updater.ApplyOnQuit();
+        updater.ApplyOnQuit(restartForUpdate);
         ExitThread();
     }
 
@@ -282,6 +304,7 @@ internal sealed partial class TrayApp : ApplicationContext
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
             attentionTimer.Dispose();
+            restartTimer.Dispose();
             showWait.Unregister(null);
             quitWait.Unregister(null);
             host.ViewChanged -= OnViewChanged;

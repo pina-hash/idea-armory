@@ -204,10 +204,15 @@ internal sealed partial class AgentHost : IAsyncDisposable
     // crash), the last flight, then the stop, waited for at most `wait` on the caller's thread.
     // Windows asked whether the session may end (a sign out, a restart, a shut down): the line
     // the next start reads (not a crash), before anything else can be cut off.
-    internal void SessionEnding(string reason) => log.Info(AgentLog.SessionEndingLine + " (" + reason + ", asked)");
+    internal void SessionEnding(string reason)
+    {
+        InstallRetirement.SessionEnding = true;
+        log.Info(AgentLog.SessionEndingLine + " (" + reason + ", asked)");
+    }
 
     internal void EndSession(string reason, TimeSpan wait)
     {
+        InstallRetirement.SessionEnding = true;
         log.Info(AgentLog.SessionEndingLine + " (" + reason + ")");
         Telemetry.LastFlight.Write();
         try
@@ -855,7 +860,7 @@ internal sealed class VaultRuntime
         void Took(string what) { timings.Add($"{what} {clock.ElapsedMilliseconds} ms"); clock.Restart(); }
         try
         {
-            var files = new WindowsVaultFileSystem(vaultRoot) { LaunchLog = log is null ? null : log.Info, OpenLog = log is null ? null : log.Info };
+            var files = new WindowsVaultFileSystem(vaultRoot) { LaunchLog = log is null ? null : log.Info, OpenLog = log is null ? null : log.Info, ScanLog = log is null ? null : log.Info };
             disposables.Push(files);
             Took("folder (" + files.StartTimings + ")");
             var journal = new DurableJournalStore(Path.Combine(files.Root, ".armory", "journal.bin"));

@@ -139,6 +139,37 @@ public sealed class StartupTests
         Assert.All(reports, glitch => Assert.Equal(GlitchKinds.RetireFailed, glitch.Kind));
     }
 
+    // 0.6.2: b23650af, 773d2717, 78c4296d (IDEA-06): "deferred (exit 1073807364)" right after
+    // "windows is ending the session". Windows ending the session cuts the cleanup off; that is
+    // never a failed cleanup, is never reported, does not use up the once-per-version notice, and
+    // the next start runs the cleanup again. A real failure is still reported (the control).
+    [Fact]
+    public void A_cleanup_cut_off_by_the_end_of_the_session_is_never_reported_and_a_real_failure_still_is()
+    {
+        using var folder = new TempFolder();
+        var paths = new AgentPaths(folder.Root, true);
+        var reports = new List<Glitch>();
+        var lines = new List<string>();
+        var notice = new RetireNotice(paths.LogFolder, "0.6.2");
+        RetireOutcome Start(Func<ScriptRun> script, bool ending)
+            => InstallRetirement.RunAndReport(() => InstallRetirement.Run(paths, script, () => { }), lines.Add,
+                glitch => { reports.Add(glitch); return "saved"; }, notice, () => ending);
+        // Killed by Windows (its exit code), whether or not the end of the session was heard first.
+        var killed = () => new ScriptRun(true, RetireOutcome.EndedByWindows, "", "");
+        Assert.True(Start(killed, ending: false) is { Ok: false, EndedWithTheSession: true });
+        Assert.False(Start(killed, ending: true).Ok);
+        // Any failure while the session is ending.
+        Assert.False(Start(Failing("exit 1"), ending: true).Ok);
+        Assert.Empty(reports);
+        Assert.False(notice.AlreadySaid);
+        Assert.Equal(3, lines.Count(line => line.Contains("runs again at the next start", StringComparison.Ordinal)));
+        Assert.Contains(lines, line => line == "retire: deferred (exit 1073807364: no reason given)");
+        // The positive control: the same failure with the session going on is reported, once.
+        Assert.False(Start(Failing("exit 1"), ending: false).Ok);
+        Assert.Equal(GlitchKinds.RetireFailed, Assert.Single(reports).Kind);
+        Assert.True(notice.AlreadySaid);
+    }
+
     // 0.6.1: "Exception calling AppendAllText ... install-retirement.jsonl because it is being used
     // by another process". A line waits for another writer to let go, and readers share.
     [Fact]

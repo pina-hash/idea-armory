@@ -135,6 +135,7 @@ public static class FlightJson
                 break;
             case FlightKind.ServerAvailability:
                 o["online"] = e.Ok;
+                if (e.Detail is not null) o["reason"] = e.Detail;
                 break;
         }
         return o;

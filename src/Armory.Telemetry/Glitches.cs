@@ -11,9 +11,12 @@ public static class GlitchKinds
         // 0.5.8: the cleanup of other Armory installs did not finish, and Armory opened anyway; and a
         // launch that found Armory already running but could not reach it, and said so. The site takes
         // any kind that is one word (idea-app 0233, armory_submit_app_incident).
-        RetireFailed = "retireFailed", StartupBlocked = "startupBlocked", ServerOutage = "serverOutage";
+        RetireFailed = "retireFailed", StartupBlocked = "startupBlocked", ServerOutage = "serverOutage",
+        // 0.6.2: the server was never asked because this computer could not look up its name or had
+        // no route to it (the lab's own network), a quieter note than an outage: at most one a day.
+        ComputerNetwork = "computerNetwork";
     public static readonly IReadOnlyList<string> All = [Crash, SlowAction, SlowPass, RepeatedFailure, RepairedCheckout, ReadOnlyBroken, UserReport,
-        RetireFailed, StartupBlocked, ServerOutage];
+        RetireFailed, StartupBlocked, ServerOutage, ComputerNetwork];
 }
 
 // Something went wrong enough to keep: its kind, one plain sentence, and the event that showed it.
@@ -133,9 +136,18 @@ public sealed class RepeatedFailureRule
 // while the computer was awake and on a network. So the first failure is never one, a failure
 // right after a wake is never one, and time the computer slept never counts: a gap of more
 // than OutageLongestGap between two failures (a wake the host never heard) starts it again.
+//
+// 0.6.2: a pass that failed only because this computer could not look up the server's name or
+// had no route to it (FlightRecorder.ThisComputer on its availability event: no call reached the
+// server) says nothing about the server. Every 0.6.1 outage incident was that kind (f17b6d52: each
+// call failed in 1 to 4 ms right after a start, with "No such host is known" for github.com too;
+// the Nov 24 three were saved at 03:44 UTC on two computers at once and sent the next morning).
+// Such a span counts like time without a network, and once it has lasted ComputerNetworkAfter it
+// is a computerNetwork note, never a serverOutage.
 public sealed class GlitchDetector
 {
     public static readonly TimeSpan OutageConfirmAfter = TimeSpan.FromMinutes(3);
+    public static readonly TimeSpan ComputerNetworkAfter = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan OutageLongestGap = TimeSpan.FromMinutes(10);
     // The power events the host records for the network (FlightRecorder.Power).
     public const string NetworkUp = "networkUp", NetworkDown = "networkDown";
@@ -153,6 +165,11 @@ public sealed class GlitchDetector
     // Asleep (a suspend not yet followed by a wake), and whether Windows says there is a network.
     private bool asleep;
     private bool network = true;
+    // This computer's own network has failed every look since (a flight timestamp), and when it
+    // last did; and whether that span was already noted.
+    private long? localSince;
+    private long lastLocal;
+    private bool localNoted;
 
     public GlitchDetector(bool initiallyOffline = false, TimeProvider? clock = null)
     {
@@ -219,8 +236,17 @@ public sealed class GlitchDetector
         {
             outageReported = false;
             failingSince = null;
+            localSince = null;
+            localNoted = false;
             return null;
         }
+        if (e.Detail == FlightRecorder.ThisComputer)
+        {
+            // The server was never asked: what failed before this is not the server's either.
+            if (failingSince is not null) failingSince = e.Timestamp;
+            return LocalFailure(e);
+        }
+        localSince = null;
         if (outageReported) return null;
         // Asleep or with no network, a failure says nothing about the server.
         if (asleep || !network)
@@ -243,6 +269,22 @@ public sealed class GlitchDetector
             $"Armory could not reach the server for {Minutes(lasted)} while this computer was awake and on a network. Work stays safe here while it retries with longer waits.", e);
     }
 
+    private Glitch? LocalFailure(in FlightEvent e)
+    {
+        if (asleep || !network || localSince is not { } since || clock.GetElapsedTime(lastLocal, e.Timestamp) > OutageLongestGap)
+        {
+            localSince = e.Timestamp;
+            lastLocal = e.Timestamp;
+            return null;
+        }
+        lastLocal = e.Timestamp;
+        var lasted = clock.GetElapsedTime(since, e.Timestamp);
+        if (localNoted || lasted < ComputerNetworkAfter) return null;
+        localNoted = true;
+        return new(GlitchKinds.ComputerNetwork,
+            $"This computer could not look up the server or find a route to it for {Minutes(lasted)}, so the server was never asked. This is this computer's network, not a server outage. Work stays safe here.", e);
+    }
+
     private static string Minutes(TimeSpan span)
     {
         var minutes = (int)Math.Floor(span.TotalMinutes);
@@ -255,6 +297,8 @@ public sealed class GlitchDetector
 public sealed class IncidentThrottle
 {
     public static readonly TimeSpan Window = TimeSpan.FromMinutes(10);
+    // A note about this computer's own network is at most one a day.
+    public static TimeSpan WindowOf(string kind) => kind == GlitchKinds.ComputerNetwork ? TimeSpan.FromDays(1) : Window;
     private readonly Dictionary<string, DateTimeOffset> last = new(StringComparer.Ordinal);
     private readonly object gate = new();
 
@@ -269,7 +313,7 @@ public sealed class IncidentThrottle
         if (kind == GlitchKinds.UserReport) return true;
         lock (gate)
         {
-            if (last.TryGetValue(kind, out var at) && now - at < Window && now >= at) return false;
+            if (last.TryGetValue(kind, out var at) && now - at < WindowOf(kind) && now >= at) return false;
             last[kind] = now;
             return true;
         }

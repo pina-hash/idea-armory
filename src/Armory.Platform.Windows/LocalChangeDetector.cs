@@ -162,62 +162,55 @@ public sealed class LocalChangeDetector : IDisposable
         var hashes = 0;
         var reused = 0;
         var stamped = 0;
+        // 0.6.2: the walk first, then the files are read on a few threads at once. On a lab
+        // computer the first scan after Armory starts (or after the next person signs in) opens
+        // every writable file once, and each open waits for the virus scanner's look: one at a
+        // time, 1,558 files took 17.6 s on IDEA-06 while a student's check in waited for it
+        // (incidents 60ded5b2, d5555bd1). Each file is still read exactly as before; only the
+        // order of the reads changes, and what they found is taken in in the walk's order.
+        List<(string File, string Relative, VaultPath? Path, string? Problem)> walked = [];
         foreach (var file in Enumerate(walk, folders))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var relative = Path.GetRelativePath(paths.Root, file);
-            if (!VaultPath.TryCreate(relative, out var path, out var problem, paths.Root, paths.MaximumLength))
+            walked.Add(VaultPath.TryCreate(relative, out var path, out var problem, paths.Root, paths.MaximumLength)
+                ? (file, relative, path, null) : (file, relative, null, problem));
+        }
+        var reads = new FileRead[walked.Count];
+        try
+        {
+            Parallel.For(0, walked.Count, new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = ReadersAtOnce },
+                i => { if (walked[i].Path is { } p) reads[i] = Read(walked[i].File, p, full, now, oldById); });
+        }
+        catch (AggregateException error) when (error.InnerExceptions.Count == 1)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerExceptions[0]).Throw();
+        }
+        for (var i = 0; i < walked.Count; i++)
+        {
+            var (file, relative, maybePath, problem) = walked[i];
+            if (maybePath is not { } path)
             {
                 walk.Problems.Add($"{relative}: {problem}");
                 walk.Unread(file, NativeMethods.EntryId(file));
                 continue;
             }
-            string? id = null;
-            // 0.4.1: a read-only file already hashed, unchanged, is taken from its stamp alone
-            // (QuietlyUnchanged), never opened for reading: on a lab computer every open costs the
-            // virus scanner's look, and 1,500 of them made a quiet pass take 15 to 20 seconds.
-            if (QuietlyUnchanged(file, path, full, now) is { } quiet)
-            {
-                next.Add(path, quiet);
-                stamped++;
-                continue;
-            }
-            try
-            {
-                // Sharing delete as well as read: a student can rename or delete the file, or
-                // a folder above it, while it is being hashed.
-                using var handle = new FileStream(WindowsPaths.Extended(file), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-                WhileHashing?.Invoke(file);
-                if (!NativeMethods.GetFileInformationByHandle(handle.SafeFileHandle, out var info))
-                    throw new Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
-                id = NativeMethods.FileId(info);
-                var size = ((long)info.SizeHigh << 32) | info.SizeLow;
-                var write = DateTime.FromFileTimeUtc(((long)info.WriteTime.dwHighDateTime << 32) | (uint)info.WriteTime.dwLowDateTime);
-                var readOnly = (info.Attributes & NativeMethods.FileAttributeReadOnly) != 0;
-                // The same file at the same path, or the same file moved here (a rename, or a
-                // folder rename above it), whose hash can be reused when nothing else changed.
-                var atPath = cache.TryGetValue(path, out var cached) && cached.FileId == id ? cached
-                    : !cacheKnown && saved.TryGetValue(path, out var kept) && kept.FileId == id ? kept : null;
-                var basis = atPath ?? (oldById.TryGetValue(id, out var moved) ? moved : null);
-                // An entry carried over unread says nothing about the bytes now: a writer can
-                // change them and put the size and time back (feedback N4).
-                var mustHash = basis is null || basis.Unread || basis.Size != size || basis.LastWriteUtc != write || IsRacy(basis) ||
-                    (full && maximumCacheAge is { } age && now - basis.HashedAt >= age);
-                var hash = mustHash ? Convert.ToHexStringLower(SHA256.HashData(handle)) : basis!.Hash;
-                if (mustHash) hashes++;
-                else if (atPath is null) reused++;
-                next.Add(path, new(path, id, size, write, hash, mustHash ? now : basis!.HashedAt, readOnly));
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+            var read = reads[i];
+            if (read.Error is { } error)
             {
                 walk.Problems.Add($"{relative}: {error.Message}");
                 // Another program has it (sharing or lock violation): waiting, not broken (0.4.0).
                 if (error is IOException && (error.HResult & 0xffff) is 32 or 33) walk.Held.Add(path.Value);
-                walk.Unread(file, id ?? NativeMethods.EntryId(file));
+                walk.Unread(file, read.Id ?? NativeMethods.EntryId(file));
                 // Something is at this path: never a deletion of what was here. What was read
                 // last time is kept, marked unread, so nothing trusts it as the disk's bytes now.
                 if (cache.TryGetValue(path, out var previous)) next[path] = previous with { Unread = true };
+                continue;
             }
+            next.Add(path, read.State!);
+            if (read.Stamped) stamped++;
+            else if (read.Hashed) hashes++;
+            else if (read.Moved) reused++;
         }
 
         // What a problem could hide is kept as it was; everything else that is gone is gone.
@@ -285,6 +278,50 @@ public sealed class LocalChangeDetector : IDisposable
             Held = walk.Held,
             TakenFromStamp = stamped,
         };
+    }
+
+    // How many files a scan reads at once (0.6.2).
+    public static int ReadersAtOnce => Math.Clamp(Environment.ProcessorCount, 1, 4);
+
+    private readonly record struct FileRead(LocalFileState? State, bool Stamped, bool Hashed, bool Moved, Exception? Error, string? Id);
+
+    // One file of a scan, as the scan always read it. Reads the cache, never writes it, so the
+    // scan's readers can run side by side.
+    private FileRead Read(string file, VaultPath path, bool full, DateTimeOffset now, Dictionary<string, LocalFileState> oldById)
+    {
+        // 0.4.1: a read-only file already hashed, unchanged, is taken from its stamp alone
+        // (QuietlyUnchanged), never opened for reading: on a lab computer every open costs the
+        // virus scanner's look, and 1,500 of them made a quiet pass take 15 to 20 seconds.
+        if (QuietlyUnchanged(file, path, full, now) is { } quiet) return new(quiet, true, false, false, null, null);
+        string? id = null;
+        try
+        {
+            // Sharing delete as well as read: a student can rename or delete the file, or
+            // a folder above it, while it is being hashed.
+            using var handle = new FileStream(WindowsPaths.Extended(file), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            WhileHashing?.Invoke(file);
+            if (!NativeMethods.GetFileInformationByHandle(handle.SafeFileHandle, out var info))
+                throw new Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+            id = NativeMethods.FileId(info);
+            var size = ((long)info.SizeHigh << 32) | info.SizeLow;
+            var write = DateTime.FromFileTimeUtc(((long)info.WriteTime.dwHighDateTime << 32) | (uint)info.WriteTime.dwLowDateTime);
+            var readOnly = (info.Attributes & NativeMethods.FileAttributeReadOnly) != 0;
+            // The same file at the same path, or the same file moved here (a rename, or a
+            // folder rename above it), whose hash can be reused when nothing else changed.
+            var atPath = cache.TryGetValue(path, out var cached) && cached.FileId == id ? cached
+                : !cacheKnown && saved.TryGetValue(path, out var kept) && kept.FileId == id ? kept : null;
+            var basis = atPath ?? (oldById.TryGetValue(id, out var moved) ? moved : null);
+            // An entry carried over unread says nothing about the bytes now: a writer can
+            // change them and put the size and time back (feedback N4).
+            var mustHash = basis is null || basis.Unread || basis.Size != size || basis.LastWriteUtc != write || IsRacy(basis) ||
+                (full && maximumCacheAge is { } age && now - basis.HashedAt >= age);
+            var hash = mustHash ? Convert.ToHexStringLower(SHA256.HashData(handle)) : basis!.Hash;
+            return new(new(path, id, size, write, hash, mustHash ? now : basis!.HashedAt, readOnly), false, mustHash, !mustHash && atPath is null, null, id);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return new(null, false, false, false, error, id);
+        }
     }
 
     // The entry for a file this scan can take without opening it for reading, or null to read it

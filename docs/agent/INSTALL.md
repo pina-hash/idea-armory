@@ -462,7 +462,13 @@ keeps the vault).
   latest release's own file: never the GitHub API, so a lab full of computers behind one
   address is never rate limited). A newer release downloads in the background. Quitting
   applies it at once; otherwise the next start (sign-in) applies it and starts the new
-  version. The tray menu says "Armory 0.4.1 is ready. It starts the next time Armory opens."
+  version. Since 0.6.2 a downloaded release also restarts Armory by itself, in the
+  background, once nobody is using it (`Updates.RestartNow`: ready for 10 minutes, the window
+  not up or Windows locked, SolidWorks not running, nothing moving or waiting, not paused),
+  because lab computers sleep and wake but never quit Armory and stayed on an older version
+  for days; and a look that has not ended in 20 minutes is given up so the next one runs.
+  The tray menu says "Armory 0.4.1 is ready. It starts by itself the next time nobody is
+  using Armory."
   No reinstall and no code signing: Windows SmartScreen asks only when a person opens the
   setup the first time, never for an update.
 - **Copies installed the old way** (the flash drive or `IDEA-Armory-Setup-v<version>.exe`, in

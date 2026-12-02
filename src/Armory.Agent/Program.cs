@@ -76,6 +76,8 @@ internal static class Program
             RetireFailed = outcome =>
             {
                 LaunchLog.Write(paths, "install cleanup before handing off: " + outcome.Words);
+                // 0.6.2: cut off by Windows ending the session: not a failure, tried again next start.
+                if (outcome.EndedWithTheSession) return;
                 // 0.6.1: said once per version, like the running copy's cleanup (RetireNotice).
                 var notice = new RetireNotice(paths.LogFolder, AgentPaths.Version);
                 if (notice.AlreadySaid) return;

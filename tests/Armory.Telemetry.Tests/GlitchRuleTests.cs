@@ -113,6 +113,68 @@ public sealed class GlitchRuleTests
         Assert.Equal(GlitchKinds.ServerOutage, detector.Inspect(Record(recorder, r => r.ServerAvailability(false)))?.Kind);
     }
 
+    // 0.6.2: a failure the server never saw (no name, no route) is this computer's network. It never
+    // becomes a serverOutage however long it lasts, and becomes one computerNetwork note after
+    // fifteen minutes awake, once until the server answers again.
+    [Fact]
+    public void This_computers_own_network_is_never_a_server_outage_and_is_noted_once()
+    {
+        var (detector, recorder, clock) = Outage();
+        void Local() { recorder.Rpc("armory_heartbeat", 2, 0, FlightRecorder.NoNetwork); }
+        Glitch? noted = null;
+        for (var minute = 0; minute <= 60; minute++)
+        {
+            Local();
+            var glitch = detector.Inspect(Record(recorder, r => r.ServerAvailability(false)));
+            Assert.NotEqual(GlitchKinds.ServerOutage, glitch?.Kind);
+            if (glitch is not null) { Assert.Null(noted); noted = glitch; Assert.Equal(15, minute); }
+            clock.Advance(TimeSpan.FromMinutes(1));
+        }
+        Assert.Equal(GlitchKinds.ComputerNetwork, noted?.Kind);
+        Assert.Contains("not a server outage", noted!.Summary);
+        Assert.False(detector.OutageReported);
+        // The positive control: the same span with failures the server saw is an outage at 3 minutes.
+        Assert.Null(detector.Inspect(Record(recorder, r => r.ServerAvailability(true))));
+        for (var minute = 0; minute <= 3; minute++)
+        {
+            recorder.Rpc("armory_heartbeat", 15_000, 0, "offline");
+            var glitch = detector.Inspect(Record(recorder, r => r.ServerAvailability(false)));
+            Assert.Equal(minute == 3 ? GlitchKinds.ServerOutage : null, glitch?.Kind);
+            clock.Advance(TimeSpan.FromMinutes(1));
+        }
+    }
+
+    // Failures of this computer's network in the middle of server failures do not count toward the
+    // outage: the measure starts again after them.
+    [Fact]
+    public void A_server_outage_is_measured_from_the_last_failure_of_this_computers_network()
+    {
+        var (detector, recorder, clock) = Outage();
+        recorder.Rpc("armory_heartbeat", 15_000, 0, "offline");
+        Assert.Null(detector.Inspect(Record(recorder, r => r.ServerAvailability(false))));
+        clock.Advance(TimeSpan.FromMinutes(2));
+        recorder.Rpc("armory_heartbeat", 2, 0, FlightRecorder.NoNetwork);
+        Assert.Null(detector.Inspect(Record(recorder, r => r.ServerAvailability(false))));
+        clock.Advance(TimeSpan.FromMinutes(2));
+        recorder.Rpc("armory_heartbeat", 15_000, 0, "offline");
+        Assert.Null(detector.Inspect(Record(recorder, r => r.ServerAvailability(false))));
+        clock.Advance(TimeSpan.FromMinutes(1));
+        recorder.Rpc("armory_heartbeat", 15_000, 0, "offline");
+        Assert.Equal(GlitchKinds.ServerOutage, detector.Inspect(Record(recorder, r => r.ServerAvailability(false)))?.Kind);
+    }
+
+    [Fact]
+    public void A_note_about_this_computers_network_is_at_most_one_a_day()
+    {
+        var throttle = new IncidentThrottle();
+        var now = DateTimeOffset.UnixEpoch;
+        Assert.True(throttle.TryAdmit(GlitchKinds.ComputerNetwork, now));
+        Assert.False(throttle.TryAdmit(GlitchKinds.ComputerNetwork, now.AddHours(23)));
+        Assert.True(throttle.TryAdmit(GlitchKinds.ComputerNetwork, now.AddHours(24)));
+        Assert.True(throttle.TryAdmit(GlitchKinds.SlowPass, now));
+        Assert.True(throttle.TryAdmit(GlitchKinds.SlowPass, now.AddMinutes(10)));
+    }
+
     private static (GlitchDetector Detector, FlightRecorder Recorder, ManualClock Clock) Outage()
     {
         var clock = new ManualClock();
@@ -310,7 +372,7 @@ public sealed class GlitchRuleTests
         Assert.True(glitch.Summary.Length <= 500);
         Assert.DoesNotContain('\n', glitch.Summary);
         Assert.StartsWith("Reported from the window (bug): It froze when I pressed Check in.", glitch.Summary);
-        Assert.Equal(10, GlitchKinds.All.Count);
+        Assert.Equal(11, GlitchKinds.All.Count);
     }
 
     [Fact]

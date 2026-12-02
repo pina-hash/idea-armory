@@ -33,6 +33,7 @@ public sealed class PostgrestClient(HttpClient http, SessionManager sessions, Fl
         {
             recorder.Rpc(function, recorder.MillisecondsSince(started), 0, error switch
             {
+                ArmoryOfflineException { ThisComputer: true } => FlightRecorder.NoNetwork,
                 ArmoryOfflineException => "offline",
                 ArmorySignedOutException => "signedOut",
                 OperationCanceledException => "canceled",

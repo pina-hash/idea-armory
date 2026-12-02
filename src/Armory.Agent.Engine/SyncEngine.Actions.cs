@@ -63,6 +63,13 @@ public sealed partial class SyncEngine
                 st.SetBase(input.Remote);
                 st.Preserved = null;
                 st.BreakNotice = false;
+                // 0.6.2: removed from this computer's own window: its person sees where their copy is.
+                if (removedHere.Remove(path.Value, out var remover) && moved.Where is { } where)
+                {
+                    state.Recovered.RemoveAll(r => string.Equals(r.Path, path.Value, StringComparison.OrdinalIgnoreCase) && SameEmail(r.Of ?? "", remover));
+                    state.Recovered.Add(new RecoveredFile(path.Value, where, remover, deps.Clock.GetUtcNow(), Removed: true));
+                    MarkDirty();
+                }
                 return true;
             case SyncActionKind.ProposeTombstone:
                 return await TombstoneAsync(st, path, ct);
