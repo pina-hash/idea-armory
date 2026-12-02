@@ -31,7 +31,15 @@ function readBoxes() {
 		const boxless = cs.display === 'none' || (r.width === 0 && r.height === 0);
 		out[p] = boxless ? 'boxless' : [r.x, r.y, r.width, r.height].map(round).join(',');
 		let i = 0;
-		for (const c of el.children) walk(c, p + '>' + c.tagName.toLowerCase() + ':' + i++);
+		for (const c of el.children) {
+			// The hover and focus card (#tip) shows on a timer and moves into an open dialog when
+			// it shows, so whether it is there at the moment of reading is timing, not theme: on a
+			// slower runner it showed in one theme and not the other (0.6.2, home-yourFeedback at
+			// 420x720), and every later sibling's path moved with it. It is left out, and paths
+			// are counted without it; check-ui.mjs measures the card itself.
+			if (c.id === 'tip') continue;
+			walk(c, p + '>' + c.tagName.toLowerCase() + ':' + i++);
+		}
 	};
 	walk(document.documentElement, 'html');
 	// The scrolled extents count too: a theme must not make a page longer or wider.

@@ -55,6 +55,8 @@
 		fileOrder: 'name',
 		fileLayout: 'list',
 		compactFolders: false,
+		projectFind: '',
+		showArchived: false,
 		fileSearch: { text: '', applied: '', checkout: 0, changed: false, type: 0, timer: 0 },
 		selected: {}, // vault-relative path -> true, files picked in the open folder
 		anchor: null, // the last file picked, for a Shift range
@@ -202,6 +204,8 @@
 	};
 
 	/** The ways Team files can be sorted (file-order.js). Folders always stay first. */
+	// More projects than this, and Team files offers a box to find one (0.6.2).
+	var PROJECTS_BEFORE_FIND = 8;
 	var FILE_ORDERS = [['name', 'Name (A to Z)'], ['nameDesc', 'Name (Z to A)'], ['newest', 'Last modified (newest first)'], ['oldest', 'Last modified (oldest first)'], ['type', 'File type']];
 	/** Sorting by file type: parts, assemblies, drawings, then every other kind by its name. */
 	function typeGroup(r) {
@@ -2526,8 +2530,23 @@
 			html += '<p class="group-help">' + (waitingForFix ? 'Your team\'s files show here again once Armory\'s folder is fixed.' : 'You\'re not in any projects yet. Ask your teacher or CAD lead to add you.') + '</p>';
 			return html + '</section>';
 		}
+		// 0.6.2 (note c07dae36): a teacher in every class project gets a box to find one, and
+		// archived projects fold away at the end. The open project always stays in sight.
+		var many = projects.length > PROJECTS_BEFORE_FIND;
+		var findText = many ? ui.projectFind.trim().toLowerCase() : '';
+		var archivedCount = projects.filter(function (p) { return p.archived && p.id !== place.project.id; }).length;
+		var shownProjects = projects.filter(function (p) {
+			if (p.id === place.project.id) return true;
+			if (findText) return p.name.toLowerCase().indexOf(findText) >= 0;
+			return !(many && p.archived && !ui.showArchived);
+		});
+		if (many) {
+			html += '<div class="project-find"><label class="label" for="project-find">Find a project</label>' +
+				'<input class="field" id="project-find" data-key="project-find" type="search" value="' + esc(ui.projectFind) + '" placeholder="Class, team or project name" autocomplete="off" spellcheck="false"' +
+				' data-tip="Show only the projects whose name has these letters. The project you have open stays."></div>';
+		}
 		html += '<div class="pads" role="tablist" aria-labelledby="proj-label">';
-		projects.forEach(function (p) {
+		shownProjects.forEach(function (p) {
 			var on = p.id === place.project.id;
 			var pi = ui.index.projects[p.id];
 			html +=
@@ -2537,6 +2556,11 @@
 				'<span class="pad-name">' + esc(p.name) + '</span><span class="pad-sub">' + esc(p.archived ? 'Archived' : plural(pi.under[''] || 0, 'file', 'files')) + '</span></button>';
 		});
 		html += '</div>';
+		if (many && findText && shownProjects.length === 1 && !(place.project.name.toLowerCase().indexOf(findText) >= 0))
+			html += '<p class="group-help">No other project has that in its name.</p>';
+		if (many && !findText && archivedCount)
+			html += '<div class="folder-keys">' + key({ action: 'showArchived', key: 'show-archived', word: ui.showArchived ? 'Hide archived projects' : 'Show ' + plural(archivedCount, 'archived project', 'archived projects'),
+				tip: 'Old projects do not change now. Their files stay on this computer.' }) + '</div>';
 		var p = place.project;
 		if (p.archived) {
 			// Check outs are kept when a project is archived (D8): say how many are mine and
@@ -2558,7 +2582,7 @@
 		var folder = place.folder;
 		html += '<div class="list-well project-card browser" id="project-panel" role="tabpanel" aria-labelledby="tab-' + esc(p.id) + '" data-drop="true">';
 		html += '<div class="browser-head">' + crumbsHtml(p, pi, folder) + folderKeysHtml(p, pi, folder) + '</div>';
-		html += '<p class="group-help upload-help" data-part="upload-help"><strong>How do I upload my part?</strong> Open your folder, then click Add files and choose your part. Armory copies it here and shares it with your team.</p>';
+		html += '<p class="group-help upload-help" data-part="upload-help"><strong>How do I upload my part?</strong> Click Add files and choose your part. Armory copies it here and shares it with your team.</p>';
 		html += fileSearchHtml(pi, folder);
 		// The cue lies over the list only, so where you are and the folder's keys stay in sight.
 		html += '<div class="browser-body">';
@@ -2702,25 +2726,26 @@
 		var total = pi.under[folder] || 0;
 		var shown = fileSearchActive() ? fileSearchResult(pi, folder).length : total;
 		var html = '<div class="group" data-part="file-search">';
-		html += '<div class="folder-keys"><label class="label" for="file-search">Search files</label>';
+		// 0.6.2: one row for finding, filtering, sorting and the view (notes 0cb0f0e4, c3d71c7e).
+		html += '<div class="file-order-fields"><div class="file-find"><div class="file-find-head"><label class="label" for="file-search">Search files</label>';
 		html += '<span class="label" id="file-search-count" role="status" aria-live="polite">' + num(shown) + ' of ' + num(total) + ' files</span></div>';
-		html += '<input class="field" id="file-search" data-key="file-search" type="search" value="' + esc(s.text) + '" autocomplete="off" spellcheck="false" aria-describedby="file-search-scope"' + tipAttr('fileSearch') + '>';
-		html += '<p class="group-help" id="file-search-scope">Search this folder and the folders inside it. Folder actions still include every file.</p>';
-		html += '<div class="folder-keys" role="group" aria-label="Quick filters">';
-		[['searchMe', 'Checked out by me', !!(s.checkout & 1)], ['searchOthers', 'Checked out by others', !!(s.checkout & 2)], ['searchChanged', 'Changed locally', s.changed]].forEach(function (f) {
-			html += '<button class="key tool keep-word" type="button" data-action="' + f[0] + '" data-key="' + f[0] + '" aria-pressed="' + f[2] + '"' + tipAttr(f[0]) + '>' + f[1] + '</button>';
-		});
-		html += '</div><div class="file-order-fields"><div><label class="label" for="file-search-type">File type</label><select class="field" id="file-search-type" data-key="file-search-type">';
+		html += '<input class="field" id="file-search" data-key="file-search" type="search" value="' + esc(s.text) + '" placeholder="Part of a name or folder" autocomplete="off" spellcheck="false"' + tipAttr('fileSearch') + '>';
+		html += '</div>';
+		html += '<div><label class="label" for="file-search-type">File type</label><select class="field" id="file-search-type" data-key="file-search-type">';
 		['All types', 'Part', 'Assembly', 'Drawing', 'Other'].forEach(function (name, i) {
 			html += '<option value="' + i + '"' + (s.type === i ? ' selected' : '') + '>' + name + '</option>';
 		});
-		html += '</select></div><div><label class="label" for="file-order">Sort files</label><select class="field" id="file-order" data-key="file-order" data-tip="Sort by name, by when a file was last saved to Armory, or by file type. Folders stay first.">';
+		html += '</select></div><div class="file-sort"><label class="label" for="file-order">Sort files</label><select class="field" id="file-order" data-key="file-order" data-tip="Sort by name, by when a file was last saved to Armory, or by file type. Folders stay first.">';
 		FILE_ORDERS.forEach(function (choice) {
 			html += '<option value="' + choice[0] + '"' + (ui.fileOrder === choice[0] ? ' selected' : '') + '>' + choice[1] + '</option>';
 		});
-		html += '</select></div></div><div class="folder-keys" role="group" aria-label="View files">';
+		html += '</select></div><div class="file-view" role="group" aria-label="View files">';
 		['list', 'tiles'].forEach(function (mode) {
 			html += '<button class="key tool keep-word" type="button" data-action="fileLayout" data-layout="' + mode + '" data-key="layout-' + mode + '" aria-pressed="' + (ui.fileLayout === mode) + '" data-tip="Show files as ' + mode + '.">' + (mode === 'list' ? 'List' : 'Tiles') + '</button>';
+		});
+		html += '</div></div><div class="folder-keys" role="group" aria-label="Quick filters">';
+		[['searchMe', 'Checked out by me', !!(s.checkout & 1)], ['searchOthers', 'Checked out by others', !!(s.checkout & 2)], ['searchChanged', 'Changed locally', s.changed]].forEach(function (f) {
+			html += '<button class="key tool keep-word" type="button" data-action="' + f[0] + '" data-key="' + f[0] + '" aria-pressed="' + f[2] + '"' + tipAttr(f[0]) + '>' + f[1] + '</button>';
 		});
 		if (pi.project.canTakeBack) html += '<button class="key tool keep-word" type="button" data-action="compactFolders" data-key="compact-folders" aria-pressed="' + ui.compactFolders + '" data-tip="Fit folders in short rows. Every folder stays here, even an empty one.">Condense folders</button>';
 		html += key({ action: 'searchClear', key: 'search-clear', word: 'Clear search', tip: tipText('searchClear') });
@@ -3314,7 +3339,7 @@
 			cancelFirst = true;
 		} else if (kind === 'trashFile') {
 			title = 'Move to Trash?';
-			body = 'Remove ' + c.name + ' for everyone on the team? Its history stays in Armory. Local copies are kept safe and move to recovery when ready. You can restore it from Trash on the project website within 30 days. Type remove to continue.';
+			body = 'Remove ' + c.name + ' from Armory for everyone on the team? Your copy stays on this computer, and Armory shows you where. A teacher can restore it from Trash on the project website within 30 days. Type remove to continue.';
 			field = fieldHtml('Type remove', '');
 			ok = 'Move to Trash';
 			danger = true;
@@ -5191,6 +5216,8 @@
 				ui.fileLayout = el.getAttribute('data-layout'); saveFileView(); ui.vrange['vl-browser'] = null; render(); break;
 			case 'compactFolders':
 				ui.compactFolders = !ui.compactFolders; saveFileView(); render(); break;
+			case 'showArchived':
+				ui.showArchived = !ui.showArchived; render(); break;
 			case 'moveFile':
 				var moving = findRow(el.getAttribute('data-file-id'));
 				if (moving) act('moveFile', { path: path, fileId: moving.row.fileId, projectId: moving.project.id, folder: document.getElementById('move-folder').value }, { key: from });
@@ -5437,6 +5464,11 @@
 			ui.fileSearch.text = e.target.value;
 			clearTimeout(ui.fileSearch.timer);
 			if (!e.isComposing) ui.fileSearch.timer = setTimeout(applyFileSearch, 180);
+		}
+		if (e.target && e.target.id === 'project-find') {
+			ui.projectFind = e.target.value;
+			clearTimeout(ui.projectFindTimer);
+			if (!e.isComposing) ui.projectFindTimer = setTimeout(render, 180);
 		}
 		if (e.target) pickerInput(e.target);
 	});

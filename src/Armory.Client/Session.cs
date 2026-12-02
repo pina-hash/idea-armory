@@ -51,7 +51,27 @@ internal static class SessionStorage
 
 public class ArmoryClientException(string message, Exception? inner = null) : Exception(message, inner);
 // The network or the server is unreachable. The agent queues work and retries later.
-public sealed class ArmoryOfflineException(string message, Exception? inner = null) : ArmoryClientException(message, inner);
+public sealed class ArmoryOfflineException(string message, Exception? inner = null) : ArmoryClientException(message, inner)
+{
+    // 0.6.2: true when this computer could not look up the server's name or had no route to it,
+    // so the server was never asked (the lab's own network or name lookup, not a server outage).
+    // A timeout, a refused or reset connection, a failed secure connection and any answer at all
+    // (a 5xx, a cut-off body) are the server's side and leave this false.
+    public bool ThisComputer { get; } = IsThisComputer(inner);
+
+    public static bool IsThisComputer(Exception? error)
+    {
+        for (var e = error; e is not null; e = e.InnerException)
+        {
+            if (e is HttpRequestException { HttpRequestError: System.Net.Http.HttpRequestError.NameResolutionError }) return true;
+            if (e is System.Net.Sockets.SocketException socket && socket.SocketErrorCode is
+                System.Net.Sockets.SocketError.HostNotFound or System.Net.Sockets.SocketError.TryAgain or System.Net.Sockets.SocketError.NoData or
+                System.Net.Sockets.SocketError.NetworkUnreachable or System.Net.Sockets.SocketError.HostUnreachable or System.Net.Sockets.SocketError.NetworkDown)
+                return true;
+        }
+        return false;
+    }
+}
 // The refresh token was refused. This computer must be connected again.
 public sealed class ArmorySignedOutException(string message) : ArmoryClientException(message);
 public sealed class ArmoryRpcException(int status, string? sqlState, string message, string? details, string? hint)

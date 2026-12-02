@@ -657,7 +657,9 @@ internal sealed record RememberedNotice(string Kind, Guid? FileId, string Path, 
     string? ItemDetail = null, string? ReasonKind = null, string? Who = null);
 // Path: where the file was in the vault. Where: where it is now, relative to the recovery folder.
 // Of: whose bytes they are, when known (the person not in the project who saved them).
-internal sealed record RecoveredFile(string Path, string Where, string? Of, DateTimeOffset At);
+// Removed (0.6.2, notes f63574cb, ca71080e): the person moved it to Trash from this computer, and
+// this is their copy, kept on the computer as they asked.
+internal sealed record RecoveredFile(string Path, string Where, string? Of, DateTimeOffset At, bool Removed = false);
 internal sealed record SideRecord(Guid VersionId, string Hash, string Reason, DateTimeOffset At);
 // A stamp of the SolidWorks link (EngineState.ReleaseStamps) and when its bytes reached the
 // server from this computer (null: not yet).

@@ -65,10 +65,29 @@ public sealed class UpdatesTests
     [Fact]
     public void The_words_say_when_the_new_version_starts()
     {
-        Assert.Equal("Armory 0.4.1 is ready. It starts the next time Armory opens.", Updates.ReadyWords("0.4.1"));
+        Assert.Equal("Armory 0.4.1 is ready. It starts by itself the next time nobody is using Armory.", Updates.ReadyWords("0.4.1"));
         Assert.Equal("Armory 0.4.1 is installing. Armory closes for a moment, then opens again by itself or at your next sign-in.", Updates.MovingWords("0.4.1"));
         foreach (var words in new[] { Updates.ReadyWords("0.4.1"), Updates.MovingWords("0.4.1") })
             Assert.DoesNotContain("\u2014", words);
+    }
+
+    // 0.6.2: lab computers sleep and wake but never quit Armory, so a downloaded update waited for a
+    // start that never came (DESKTOP-L000861 on 0.6.0 for 11 days). It restarts Armory by itself,
+    // only when nobody is using it: each condition alone holds it back, all of them let it go.
+    [Fact]
+    public void A_waiting_update_restarts_armory_only_when_nobody_is_using_it()
+    {
+        var idle = new Updates.RestartState(Updates.RestartAfterReady, false, false, false, 0, false, false);
+        Assert.True(Updates.RestartNow(idle));
+        Assert.True(Updates.RestartNow(idle with { ReadyFor = TimeSpan.FromHours(30) }));
+        Assert.False(Updates.RestartNow(idle with { ReadyFor = Updates.RestartAfterReady - TimeSpan.FromSeconds(1) }));
+        Assert.False(Updates.RestartNow(idle with { WindowShowing = true }));
+        Assert.False(Updates.RestartNow(idle with { SolidWorksRunning = true }));
+        Assert.False(Updates.RestartNow(idle with { Moving = true }));
+        Assert.False(Updates.RestartNow(idle with { Waiting = 1 }));
+        Assert.False(Updates.RestartNow(idle with { Paused = true }));
+        Assert.False(Updates.RestartNow(idle with { Quitting = true }));
+        Assert.True(Updates.RestartCheckEvery < Updates.RestartAfterReady && Updates.LookLimit < Updates.LookEvery);
     }
 
     // Retiring the older install removes both of its Apps entries, and nothing of the vault's.

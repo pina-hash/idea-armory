@@ -1,3 +1,4 @@
+using Armory.Agent.Engine.View;
 using Armory.Client;
 using Armory.TestSupport;
 using Npgsql;
@@ -220,6 +221,12 @@ public sealed class FileActionsTests
         await t.B.SyncTimesAsync(2);
         Assert.Null(t.A.Read(Plate)); Assert.Null(t.B.Read(Plate));
         Assert.Contains(Plate, t.A.Disk.Recovered); Assert.Contains(Plate, t.B.Disk.Recovered);
+        // 0.6.2 (notes f63574cb, ca71080e): the person who removed it is shown where their copy is;
+        // a teammate whose copy went aside the same way gets no card about someone else's removal.
+        var kept = Assert.Single(t.A.Engine.View.Notices, n => n.Kind == NoticeKinds.Recovered);
+        Assert.Equal("Plate.SLDPRT is out of Armory, and your copy is kept", kept.Title);
+        Assert.Equal(BridgeMessages.OpenRecovery, kept.Action!.Command);
+        Assert.DoesNotContain(t.B.Engine.View.Notices, n => n.Kind == NoticeKinds.Recovered);
         Assert.Equal(1, await t.Versions(id));
         Assert.True(await t.A.Api.TrashFileAsync(id, true, Guid.NewGuid()));
         await t.A.SyncTimesAsync(2); await t.B.SyncTimesAsync(2);

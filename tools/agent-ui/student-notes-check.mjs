@@ -142,6 +142,26 @@ try {
         });
         assert.equal(await page.locator('#vl-browser').evaluate(e => e.classList.contains('file-tiles')), false);
         assert.equal(await page.locator('#file-order').inputValue(), 'name');
+        // 0.6.2 (note c07dae36): many projects get a box to find one; archived ones fold away.
+        const many = structuredClone(demo.states.manyProjects.view);
+        many.settings.theme = many.effectiveTheme = theme;
+        many.account.email = 'another@students.test';
+        await page.evaluate(v => window.deliver({ type: 'view', view: v }), many);
+        const pads = () => page.locator('.project-pad').count();
+        const all = many.projects.length, archived = many.projects.filter(x => x.archived).length;
+        assert.equal(await pads(), all - archived);
+        await page.locator('#project-find').fill('b3');
+        await page.waitForTimeout(260);
+        const names = await page.locator('.project-pad .pad-name').allInnerTexts();
+        assert.deepEqual(names.map(n => n.toLowerCase()), ['robot 2027', 'launcher b3 team 1', 'launcher b3 team 2', 'launcher b3 team 3']);
+        assert.equal(await page.locator('#project-find').evaluate(e => e === document.activeElement), true, 'typing keeps the box focused');
+        await page.locator('#project-find').fill('');
+        await page.waitForTimeout(260);
+        await page.locator('[data-key="show-archived"]').click();
+        assert.equal(await pads(), all);
+        // The positive control: a student in a few projects sees no box at all.
+        await page.evaluate(v => window.deliver({ type: 'view', view: v }), view);
+        assert.equal(await page.locator('#project-find').count(), 0);
         await context.close(); cases++;
         console.log(`Student notes passed: ${theme}, ${size.width}x${size.height}`);
     }

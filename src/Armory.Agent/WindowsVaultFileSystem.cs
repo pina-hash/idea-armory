@@ -101,8 +101,13 @@ public sealed class WindowsVaultFileSystem : IVaultFileSystem, IDisposable
             List<string> problems = [.. pendingProblems];
             pendingProblems.Clear();
             RetryReadOnly(problems);
+            var started = clock.GetTimestamp();
             var scan = changes.Scan(cancellationToken: cancellationToken);
             problems.AddRange(scan.Problems);
+            // 0.6.2: a slow scan says what it did, so the next slow check in names its cause.
+            var took = clock.GetElapsedTime(started);
+            if (took >= SlowScan)
+                ScanLog?.Invoke($"scan: {took.TotalMilliseconds:F0} ms for {scan.Files.Count:N0} files: {scan.Files.Count - scan.TakenFromStamp:N0} opened, {scan.HashesComputed:N0} hashed, {scan.TakenFromStamp:N0} taken from their stamp, {LocalChangeDetector.ReadersAtOnce} at once");
             // Unread: carried over from the last scan that could read it (LocalFileState.Unread).
             // Stamp: what the scan hashed, so a check out can tell the file is unchanged since.
             var files = scan.Files.Select(f => new LocalFile(f.Path, f.Hash, f.Size, f.ReadOnly, f.Unread,
@@ -175,6 +180,8 @@ public sealed class WindowsVaultFileSystem : IVaultFileSystem, IDisposable
     // synchronous one's: the probe answers past it.
     internal static readonly TimeSpan OpenBudget = TimeSpan.FromSeconds(2);
     internal Action<string>? OpenLog { get; set; }
+    internal Action<string>? ScanLog { get; set; }
+    internal static readonly TimeSpan SlowScan = TimeSpan.FromSeconds(3);
     private readonly object logGate = new();
     private DateTimeOffset lastOpenDiagnostic = DateTimeOffset.MinValue, lastHoldersLogged = DateTimeOffset.MinValue;
     private int diagnosticsHeld, holdersHeld;

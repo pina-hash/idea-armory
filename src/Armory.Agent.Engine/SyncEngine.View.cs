@@ -206,7 +206,7 @@ public sealed partial class SyncEngine
         // 0.5.3: the person in use's work that Armory kept aside, until they dismiss it.
         if (deps.Sessions.Current?.Email is { } me)
             foreach (var r in state.Recovered.Where(r => r.Of is not null && SameEmail(r.Of, me) && now - r.At < RecoveredShownFor))
-                Add(NoticeKinds.Recovered, new RawItem($"recovered:{r.Path}:{r.At.UtcTicks}", null, r.Path, null,
+                Add(NoticeKinds.Recovered, new RawItem($"recovered:{r.Path}:{r.At.UtcTicks}", null, r.Path, null, Flavor: r.Removed ? "removed" : null,
                     Action: new NoticeActionView("Show me", BridgeMessages.OpenRecovery, [r.Where])));
         // One summary per bulk add (an unzip, a paste, a Pack and Go, Add files).
         foreach (var import in state.Imports.Where(i => now - i.At < ImportShownFor))
@@ -345,6 +345,12 @@ public sealed partial class SyncEngine
                 n == 1 ? $"{name} is in a project you're not in" : $"{n:N0} of your files are in projects you're not in",
                 n == 1 ? first.Detail ?? "" : "Armory can't send them. Save them in your own folder.", n == 1 ? new NoticeActionView("Show it", BridgeMessages.ShowInFolder, [first.Path]) : expand),
             // 0.5.3: work of theirs Armory moved to its recovery folder. Nothing is lost.
+            // 0.6.2: files this person moved to Trash here: out of Armory, kept on this computer.
+            NoticeKinds.Recovered when items.All(i => i.Flavor == "removed") => (NoticeTones.Info,
+                n == 1 ? $"{name} is out of Armory, and your copy is kept" : $"{n:N0} files are out of Armory, and your copies are kept",
+                (n == 1 ? "It is no longer shared with your team. Your copy stays on this computer: " : "They are no longer shared with your team. Your copies stay on this computer: ")
+                    + "Show me opens the folder. A teacher can restore " + (n == 1 ? "it" : "them") + " from Trash on the website for 30 days.",
+                first.Action ?? new NoticeActionView("Show me", BridgeMessages.OpenRecovery, [""])),
             NoticeKinds.Recovered => (NoticeTones.Look,
                 n == 1 ? $"Your {name} is safe" : $"{n:N0} of your files are safe",
                 (n == 1 ? "You saved it in a project you're not in, so Armory kept it aside. " : "You saved them in projects you're not in, so Armory kept them aside. ")

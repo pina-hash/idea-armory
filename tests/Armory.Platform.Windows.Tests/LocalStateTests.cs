@@ -36,6 +36,37 @@ public sealed class LocalStateTests(ITestOutputHelper output)
     // a stamp read for attributes only: never opened for reading again. A writable file is opened
     // every time, so a program holding it for writing is still seen (feedback N4), and anything
     // that changed (the bit, the id, the size, the time) is read again.
+    // 0.6.2 (incidents 60ded5b2, d5555bd1): the first scan after a start opens every writable file
+    // once, and each open waits for the virus scanner. The scan reads a few files at once, and
+    // what it finds is the same as reading them one by one: every file, its own hash, in order.
+    [WindowsFact]
+    public void A_scan_reads_several_files_at_once_and_finds_exactly_what_one_at_a_time_would()
+    {
+        using var vault = new TestVault();
+        var names = Enumerable.Range(0, 12).Select(i => $"part{i:D2}.SLDPRT").ToArray();
+        foreach (var name in names) File.WriteAllText(vault.File(name), "bytes of " + name);
+        using var scanner = new LocalChangeDetector(vault.Paths);
+        int inside = 0, most = 0;
+        scanner.WhileHashing = _ =>
+        {
+            var now = Interlocked.Increment(ref inside);
+            int seen;
+            while ((seen = Volatile.Read(ref most)) < now && Interlocked.CompareExchange(ref most, now, seen) != seen) { }
+            Thread.Sleep(50);
+            Interlocked.Decrement(ref inside);
+        };
+        var scan = scanner.Scan();
+        Assert.Equal(names, scan.Files.Select(f => f.Path.Value).ToArray());
+        foreach (var file in scan.Files)
+            Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(vault.File(file.Path.Value)))), file.Hash);
+        Assert.Equal(names.Length, scan.HashesComputed);
+        Assert.Empty(scan.Problems);
+        // The positive control: more than one reader at once wherever the computer has the cores.
+        if (LocalChangeDetector.ReadersAtOnce > 1) Assert.True(most > 1, $"at most {most} at once");
+        else Assert.Equal(1, most);
+        Assert.True(most <= LocalChangeDetector.ReadersAtOnce);
+    }
+
     [WindowsFact]
     public void A_read_only_file_already_read_is_taken_from_its_stamp_and_a_writable_one_is_still_opened()
     {

@@ -146,8 +146,27 @@ internal static class Updates
         return Version.TryParse(plain, out var v) ? new Version(v.Major, v.Minor, Math.Max(v.Build, 0)) : null;
     }
 
+    // 0.6.2: a look that has not ended after LookLimit is given up (DESKTOP-L000861 ran 0.6.0 from
+    // Nov 18 to Nov 30: its last look logged "0.6.0 is the newest" on Nov 18 and no look ever logged
+    // again, which is a look that never ended holding the only turn; the timer is set again only
+    // when a look ends).
+    internal static readonly TimeSpan LookLimit = TimeSpan.FromMinutes(20);
+
+    // 0.6.2: a lab computer sleeps and wakes but never quits Armory, so "the next time Armory opens"
+    // never came (DESKTOP-L000861 and others stayed on 0.6.0 for 11 days with 0.6.1 released). A
+    // downloaded update now restarts Armory by itself once nobody is using it: ready for at least
+    // RestartAfterReady, the window not up, SolidWorks not running, nothing moving and nothing
+    // waiting to be sent, not paused and not quitting. Armory is closed for a few seconds and opens
+    // again in the background, as it does at sign-in.
+    internal static readonly TimeSpan RestartAfterReady = TimeSpan.FromMinutes(10), RestartCheckEvery = TimeSpan.FromMinutes(5);
+
+    internal sealed record RestartState(TimeSpan ReadyFor, bool WindowShowing, bool SolidWorksRunning, bool Moving, int Waiting, bool Paused, bool Quitting);
+
+    internal static bool RestartNow(RestartState s)
+        => s.ReadyFor >= RestartAfterReady && !s.WindowShowing && !s.SolidWorksRunning && !s.Moving && s.Waiting == 0 && !s.Paused && !s.Quitting;
+
     // What the updater says, in the log and the tray, for the version it found.
-    internal static string ReadyWords(string version) => $"Armory {version} is ready. It starts the next time Armory opens.";
+    internal static string ReadyWords(string version) => $"Armory {version} is ready. It starts by itself the next time nobody is using Armory.";
     internal static string MovingWords(string version) => $"Armory {version} is installing. Armory closes for a moment, then opens again by itself or at your next sign-in.";
 }
 
@@ -173,8 +192,9 @@ internal sealed class Updater : IDisposable
         this.ready = ready;
     }
 
-    // The downloaded release that the next start runs, if any.
+    // The downloaded release that the next start runs, if any, and since when (TickCount64).
     internal string? Waiting { get; private set; }
+    internal long WaitingSince { get; private set; }
 
     internal void Start()
     {
@@ -189,8 +209,16 @@ internal sealed class Updater : IDisposable
         try
         {
             var exe = Environment.ProcessPath;
-            if (Updates.IsVelopackCopy(exe, File.Exists)) await UpdateInPlaceAsync();
-            else if (ShellIdentity.IsInstalledCopy(paths)) await MoveOntoUpdatingInstallAsync();
+            Task look = Updates.IsVelopackCopy(exe, File.Exists) ? UpdateInPlaceAsync()
+                : ShellIdentity.IsInstalledCopy(paths) ? MoveOntoUpdatingInstallAsync() : Task.CompletedTask;
+            if (await Task.WhenAny(look, Task.Delay(Updates.LookLimit)).ConfigureAwait(false) != look)
+            {
+                // Never awaited again: a fresh manager makes the next look, and its failure is observed.
+                _ = look.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
+                manager = null;
+                throw new TimeoutException("the look did not end in " + Updates.LookLimit.TotalMinutes + " minutes and was given up");
+            }
+            await look.ConfigureAwait(false);
             // A developer's build or a test instance never updates.
             failedLooks = 0;
         }
@@ -248,19 +276,22 @@ internal sealed class Updater : IDisposable
     {
         if (Waiting == version) return;
         Waiting = version;
+        WaitingSince = Environment.TickCount64;
         log.Info("updates: " + Updates.ReadyWords(version));
         ready?.Invoke(Updates.ReadyWords(version));
     }
 
     // Quitting with an update downloaded: it is applied as soon as this process ends, so the next
     // start is quick. (Windows ending the session skips this; the next start applies it then.)
-    internal void ApplyOnQuit()
+    // restart (0.6.2): Armory closed itself to update while nobody used it, so the new version opens
+    // again in the background (Velopack starts it with the same arguments).
+    internal void ApplyOnQuit(bool restart = false)
     {
         if (manager is not { IsInstalled: true } m || m.UpdatePendingRestart is not { } pending) return;
         try
         {
-            m.WaitExitThenApplyUpdates(pending, silent: true, restart: false);
-            log.Info("updates: Armory " + pending.Version + " is applied as Armory closes");
+            m.WaitExitThenApplyUpdates(pending, silent: true, restart: restart, restart ? ["--background"] : []);
+            log.Info("updates: Armory " + pending.Version + " is applied as Armory closes" + (restart ? ", and it opens again in the background" : ""));
         }
         catch (Exception error) when (error is not OutOfMemoryException) { log.Info("updates: could not apply it at quit (" + error.Message + "); the next start does"); }
     }

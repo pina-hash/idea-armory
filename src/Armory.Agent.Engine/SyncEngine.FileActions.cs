@@ -91,6 +91,10 @@ public sealed partial class SyncEngine
 
     // The website's authorization decides. The tombstone reconciler preserves changed
     // bytes and moves closed copies to recovery, never deleting a local copy on an RPC ack.
+    // Files this computer's person moved to Trash this run, and who (0.6.2): their copy, once
+    // moved aside, is shown to them (SyncEngine.Actions.cs, MoveLocalToRecovery).
+    private readonly Dictionary<string, string> removedHere = new(StringComparer.OrdinalIgnoreCase);
+
     public async Task<ActionResult> TrashFileAsync(string relativePath, Guid? expectedFileId = null, CancellationToken cancellationToken = default)
     {
         if (!engineThread.IsCurrent) return await engineThread.InvokeAsync(() => TrashFileAsync(relativePath, expectedFileId, cancellationToken));
@@ -115,9 +119,11 @@ public sealed partial class SyncEngine
             catch (ArmoryRpcException error) when (error.IsFunctionMissing) { return new(false, "The website needs an update before files can move to Trash."); }
             catch (ArmoryRpcException error) { return new(false, RefusalWords(error, "Armory couldn't move this file to Trash. Try again in a moment.")); }
             projectsWritten.Add(known.Project.Id);
+            // 0.6.2: the copy on this computer is kept for this person, and the window shows them where.
+            if (deps.Sessions.Current?.Email is { } remover) removedHere[path.Value] = remover;
             await PassLockedAsync(cancellationToken);
             await PassLockedAsync(cancellationToken);
-            return new(true, $"Moved {path.Name} to Trash for everyone. Restore it within 30 days from Trash on the project's website. Local copies are preserved and move to recovery when ready.");
+            return new(true, $"Moved {path.Name} to Trash for everyone. Your copy stays on this computer: Show me opens it. Restore it for the team within 30 days from Trash on the project's website.");
         }
         catch (Exception error) when (Stopped(error))
         { return Offline("Armory couldn't confirm the move to Trash. Look again when this computer is online before trying again. Your work stays safe."); }

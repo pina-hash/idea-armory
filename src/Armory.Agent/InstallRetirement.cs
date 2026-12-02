@@ -11,8 +11,12 @@ namespace Armory.Agent;
 // code. Since 0.5.8 it never stops a launch: see Run.
 internal enum RetireResult { Done, Skipped, Deferred, RetiredWhileWaiting, TimedOut, Unavailable }
 
-internal sealed record RetireOutcome(RetireResult Result, string Detail)
+internal sealed record RetireOutcome(RetireResult Result, string Detail, int? ExitCode = null)
 {
+    // 0x40010004: the cleanup's PowerShell was ended by Windows itself (a shut down, a restart or a
+    // sign out ends every process of the session with this code), not by anything it found.
+    internal const int EndedByWindows = 0x40010004;
+    internal bool EndedWithTheSession => ExitCode == EndedByWindows;
     internal static readonly RetireOutcome Done = new(RetireResult.Done, "inventory complete");
     internal static readonly RetireOutcome Skipped = new(RetireResult.Skipped, "not an installed copy");
     internal bool Ok => Result is RetireResult.Done or RetireResult.Skipped;
@@ -115,7 +119,7 @@ internal static class InstallRetirement
                 var why = LastSaved(paths, auditBefore) ?? LastLine(run.Output) ?? (errors.Length == 0 ? "no reason given" : errors);
                 Save(paths, "deferred: exit " + run.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture) + (errors.Length == 0 ? "" : ": " + errors));
                 return new(run.ExitCode == 2 ? RetireResult.RetiredWhileWaiting : RetireResult.Deferred,
-                    "exit " + run.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture) + ": " + why);
+                    "exit " + run.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture) + ": " + why, run.ExitCode);
             }
             // Old uninstallers remove shared shell keys and the common Start menu link.
             repairs();
@@ -232,7 +236,13 @@ internal static class InstallRetirement
     // the cleanup did not finish. 0.6.1: with a notice, once only: a cleanup that keeps failing
     // on a shared lab computer said so at every start (four retireFailed incidents from one
     // IDEA-06 in a day). It says so again only after a cleanup finished, or from a new version.
-    internal static RetireOutcome RunAndReport(Func<RetireOutcome> retire, Action<string> log, Func<Glitch, string?> report, RetireNotice? notice = null)
+    // 0.6.2: a cleanup cut off because Windows is ending the session (b23650af, 773d2717 and
+    // 78c4296d on IDEA-06: "deferred (exit 1073807364)" logged right after "windows is ending the
+    // session") is not a failed cleanup. It is never reported, and it runs again at the next start.
+    internal static volatile bool SessionEnding;
+
+    internal static RetireOutcome RunAndReport(Func<RetireOutcome> retire, Action<string> log, Func<Glitch, string?> report, RetireNotice? notice = null,
+        Func<bool>? sessionEnding = null)
     {
         RetireOutcome outcome;
         try { outcome = retire(); }
@@ -241,6 +251,8 @@ internal static class InstallRetirement
         {
             log("retire: " + outcome.Words);
             if (outcome.Ok) notice?.Finished();
+            else if (outcome.EndedWithTheSession || (sessionEnding ?? (() => SessionEnding))())
+                log("retire: Windows is ending the session, so the cleanup stopped; it runs again at the next start (not reported)");
             else if (notice is { AlreadySaid: true }) log("retire: still not finished; this was already reported, so no new incident");
             else
             {
