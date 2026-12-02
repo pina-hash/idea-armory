@@ -725,6 +725,22 @@ function Uninstall {
     Remove-RunValue
     foreach ($key in @($UninstallKey, $InnoKey)) { if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force } }
     $keysLeft = @(Remove-PerUserKeys)
+    # 0.6.2: an Uninstall run right after Armory started (the release check did it 0.3 s after a
+    # reinstall, three runs in seven) found the right-click keys, the notification registration
+    # and the Apps entry written again after it removed them: something of the Armory that had
+    # just closed finished its registration repair late. So it looks again a moment later and
+    # removes whatever came back, a few times, before it tells anyone to restart Windows.
+    for ($round = 1; $round -le 4; $round++) {
+        Start-Sleep -Milliseconds 1500
+        $back = @($PerUserKeys | Where-Object { $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($_); if ($k) { $k.Close(); $true } else { $false } })
+        $appsBack = (Test-Path -LiteralPath $UninstallKey) -or (Test-Path -LiteralPath $InnoKey)
+        if ($back.Count -eq 0 -and -not $appsBack -and -not (Get-RunValue) -and @(Get-ArmoryProcesses).Count -eq 0) { break }
+        $Notes.Add('parts of IDEA Armory came back after they were removed (' + ($back.Count + [int]$appsBack) + '), so they were removed again')
+        [void](Stop-Armory)
+        Remove-RunValue
+        foreach ($key in @($UninstallKey, $InnoKey)) { if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force } }
+        $keysLeft = @(Remove-PerUserKeys)
+    }
     foreach ($folder in @($Target, ($Target + '.new'), ($Target + '.old'), $DataDir)) { Remove-Tree $folder }
 
     $left = New-Object System.Collections.Generic.List[string]
