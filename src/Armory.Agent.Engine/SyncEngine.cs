@@ -2063,11 +2063,26 @@ public sealed partial class SyncEngine : IAsyncDisposable
             case InvalidDataException:
                 Problem(NoticeKinds.CantRead, path, "Armory couldn't read its safe copy of a save of it. It tries again by itself.", error.Message);
                 break;
+            case IOException when IsDiskFull(error):
+                // A big download or a safe copy on a full disk: "close any program" would send a student looking for the wrong thing.
+                Problem(NoticeKinds.CantRead, path, DiskFullWords, error.Message, $"No room on this computer for {name}");
+                break;
+            case PathTooLongException:
+                Problem(NoticeKinds.CantRead, path, PathTooLongWords, error.Message, $"The folder path to {name} is too long");
+                break;
             default:
                 Problem(NoticeKinds.CantRead, path, "Armory couldn't read or change it. Close any program that might be using it. Armory tries again by itself.", error.Message);
                 break;
         }
     }
+
+    // Windows' "There is not enough space on the disk" (112) and "Reached the end of the file" on a
+    // full disk (39), as an IOException's HResult (0x80070070, 0x80070027).
+    internal static bool IsDiskFull(Exception error)
+        => error is IOException && (error.HResult & 0xffff) is 112 or 39 && (error.HResult >>> 16) is 0x8007 or 0;
+
+    internal const string DiskFullWords = "This computer's disk is full. Delete files you don't need (the Recycle Bin and Downloads are good places to start). Armory tries again by itself.";
+    internal const string PathTooLongWords = "The folder path to this file is too long for Windows. Rename a folder to something shorter. Armory tries again by itself.";
 
     // Windows' sharing violation (32) and lock violation (33): another program has the file.
     internal static bool IsHeldByAnotherProgram(Exception error)

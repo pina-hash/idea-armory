@@ -128,9 +128,11 @@ public sealed class BlobClient(HttpClient siteHttp, HttpClient storageHttp, Uri 
                 Answer? answer;
                 try { answer = await response.Content.ReadFromJsonAsync<Answer>(new JsonSerializerOptions(JsonSerializerDefaults.Web), ct); }
                 catch (JsonException error) { throw new ArmoryOfflineException("ideabosco.com sent an unreadable answer.", error); }
-                if (answer?.Url is null) throw new ArmoryOfflineException("ideabosco.com sent an answer without a URL.");
-                return new(new Uri(answer.Url), answer.Headers ?? new Dictionary<string, string>(),
-                    DateTimeOffset.Parse(answer.ExpiresAt ?? DateTimeOffset.UtcNow.ToString("O"), CultureInfo.InvariantCulture), answer.Exists);
+                if (answer?.Url is null || !Uri.TryCreate(answer.Url, UriKind.Absolute, out var address) || address.Scheme is not ("https" or "http"))
+                    throw new ArmoryOfflineException("ideabosco.com sent an answer without a usable URL.");
+                // A missing or unreadable expiry is read as "now": the URL is used at once and asked for again next time.
+                var expires = DateTimeOffset.TryParse(answer.ExpiresAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at : DateTimeOffset.UtcNow;
+                return new(address, answer.Headers ?? new Dictionary<string, string>(), expires, answer.Exists);
             }
         }
     }
@@ -180,7 +182,8 @@ public sealed class BlobClient(HttpClient siteHttp, HttpClient storageHttp, Uri 
         progress?.Report(0);
         using var stall = new Stall(StallAfter, ct);
         // Each read of the body by the HTTP stack is bytes moving: the stall clock starts again.
-        using var request = new HttpRequestMessage(HttpMethod.Put, url.Url) { Content = new StreamContent(new ProgressStream(source, new Moving(stall, progress))) };
+        await using var verified = new VerifiedUploadStream(source, bytes, hash);
+        using var request = new HttpRequestMessage(HttpMethod.Put, url.Url) { Content = new StreamContent(new ProgressStream(verified, new Moving(stall, progress))) };
         request.Content.Headers.ContentLength = bytes;
         foreach (var header in url.Headers)
             if (!request.Headers.TryAddWithoutValidation(header.Key, header.Value)) request.Content.Headers.TryAddWithoutValidation(header.Key, header.Value);
@@ -233,17 +236,23 @@ public sealed class BlobClient(HttpClient siteHttp, HttpClient storageHttp, Uri 
         catch (OperationCanceledException error) when (stall.Stalled) { throw new StorageStalledException("The download stalled.", error); }
         using var answered = response;
         if (!response.IsSuccessStatusCode) throw new StorageTransferException($"File storage refused the download ({(int)response.StatusCode}).");
+        // Storage said how long the body is, and it is not this file's length: nothing is written.
+        if (response.Content.Headers.ContentLength is { } announced && announced != bytes)
+            throw new HashMismatchException($"File storage offered {announced:N0} bytes for a file of {bytes:N0} bytes.");
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        long received = 0;
         try
         {
-            await using var received = await response.Content.ReadAsStreamAsync(stall.Token);
+            await using var answer = await response.Content.ReadAsStreamAsync(stall.Token);
             progress?.Report(0);
-            await using var body = progress is null ? received : new ProgressStream(received, progress);
+            await using var body = progress is null ? answer : new ProgressStream(answer, progress);
             var buffer = new byte[81920];
             int read;
             while ((read = await body.ReadAsync(buffer, stall.Token)) > 0)
             {
                 stall.Moved();
+                // More bytes than the file has: refused before they reach the disk (a body with no length said).
+                if ((received += read) > bytes) throw new HashMismatchException($"File storage sent more than the {bytes:N0} bytes this file has.");
                 sha.AppendData(buffer, 0, read);
                 await destination.WriteAsync(buffer.AsMemory(0, read), ct);
                 stall.Moved(); // a slow disk is not a stalled transfer
@@ -260,8 +269,17 @@ public sealed class BlobClient(HttpClient siteHttp, HttpClient storageHttp, Uri 
     private async Task<HttpResponseMessage> SendStorageAsync(HttpRequestMessage request, CancellationToken ct, HttpCompletionOption option = HttpCompletionOption.ResponseContentRead)
     {
         try { return await storageHttp.SendAsync(request, option, ct); }
+        // The body refused itself (VerifiedUploadStream): that file's trouble, whatever the HTTP stack wrapped it in.
+        catch (Exception error) when (Inner<UploadSourceChangedException>(error) is { } changed && error is not UploadSourceChangedException) { throw changed; }
         catch (HttpRequestException error) { throw new ArmoryOfflineException("File storage could not be reached.", error); }
         catch (TaskCanceledException error) when (!ct.IsCancellationRequested) { throw new StorageTransferException("File storage took too long to answer.", error); }
+    }
+
+    internal static T? Inner<T>(Exception? error) where T : Exception
+    {
+        for (var depth = 0; error is not null && depth < 8; depth++, error = error.InnerException)
+            if (error is T found) return found;
+        return null;
     }
 
     private sealed record Answer(string? Url, Dictionary<string, string>? Headers, string? ExpiresAt, bool Exists);
