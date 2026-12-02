@@ -225,12 +225,57 @@ internal static class Shell
     }
 }
 
+// The sign-in opens in Google Chrome whenever it is installed (0.6.5): students are signed in to
+// their school Google account there, while Windows' default browser on a lab computer is Edge,
+// which made them sign in to Google a second time. No Chrome: the default browser, as before.
 internal sealed class DefaultBrowserLauncher : IBrowserLauncher
 {
     public void Open(Uri uri)
     {
         if (!Shell.IsWebUrl(uri)) throw new ArgumentException("Only web addresses open in the browser.", nameof(uri));
+        if (ChromePath(File.Exists, RegisteredChrome, Environment.GetEnvironmentVariable) is { } chrome)
+        {
+            try
+            {
+                var start = new ProcessStartInfo(chrome) { UseShellExecute = false };
+                start.ArgumentList.Add(uri.AbsoluteUri);
+                using var _ = Process.Start(start);
+                return;
+            }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException) { }
+        }
         Shell.OpenUrl(uri);
+    }
+
+    // Chrome's own App Paths entry first (where its installer says it is, per machine or per
+    // user), then its usual folders. Only a chrome.exe that exists counts.
+    internal static string? ChromePath(Func<string, bool> exists, Func<string?> registered, Func<string, string?> environment)
+    {
+        var candidates = new List<string?> { registered() };
+        foreach (var root in new[] { "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "LocalAppData" })
+            if (environment(root) is { Length: > 0 } folder)
+                candidates.Add(Path.Combine(folder, "Google", "Chrome", "Application", "chrome.exe"));
+        foreach (var candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            var path = candidate.Trim().Trim('"');
+            if (Path.IsPathFullyQualified(path) && Path.GetFileName(path).Equals("chrome.exe", StringComparison.OrdinalIgnoreCase) && exists(path)) return path;
+        }
+        return null;
+    }
+
+    private static string? RegisteredChrome()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        const string key = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe";
+        try
+        {
+            using var machine = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(key);
+            if (machine?.GetValue(null) is string found && found.Length > 0) return found;
+            using var user = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key);
+            return user?.GetValue(null) as string;
+        }
+        catch (Exception error) when (error is System.Security.SecurityException or IOException or UnauthorizedAccessException) { return null; }
     }
 }
 

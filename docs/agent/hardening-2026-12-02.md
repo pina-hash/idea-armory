@@ -65,3 +65,23 @@ so the engine half was checked by the full end-to-end suite (every forced-save t
 Windows itself: the platform tests, the installers and the real lab timing run on the Windows
 runner and the lab computers, not here. Everything else was run on Linux against PostgreSQL 16,
 including the database-backed tests that CI skips.
+
+## Sign-in on lab computers (afternoon, December 2)
+
+Students on computers that were already connected had to connect again in the browser (in Edge),
+and connecting sometimes never came back to the window. Causes found in the code, during a day the
+website's database was slow (the task board loop, fixed 20:40 UTC):
+
+- A sign-in renewal was cut off whenever its caller stopped waiting (a 10 s server call, for
+  example). Refresh tokens rotate, so a renewal the server finished whose answer was dropped left
+  a used token, which Supabase later refused for good: "signs in again (Expired)" in the log.
+  `SessionManager` now never cuts a renewal off (callers only stop waiting), shares one renewal
+  among all callers, and asks once more at once when an answer is lost (Supabase's reuse window
+  hands back the same new token).
+- `ConnectFlow` answered one connection at a time, and a browser's spare connections that send
+  nothing cost 10 s each. Each connection is answered on its own now.
+- "Open the browser again" called `ConnectAsync`, which returned at once while a connect was
+  waiting: it did nothing. It now stops that connect and starts a new one.
+- The sign-in opens in Google Chrome when it is installed (`DefaultBrowserLauncher.ChromePath`).
+
+`SignInReliabilityTests` (three of five fail on the code before), `ChromeFirstTests`.
