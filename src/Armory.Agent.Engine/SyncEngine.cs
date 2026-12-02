@@ -1442,6 +1442,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 RefuseName(one.State, holder.Folder, holder.Name);
                 continue;
             }
+            // A file a storage limit refused (WaitUntil) is not asked about again until the limit can
+            // have room: its refusal stands, it is not a unit, and no upload is expected for it.
+            if (one.State.WaitUntil is { } wait && one.State.Refusal is not null && deps.Clock.GetUtcNow() < wait &&
+                plan.Actions.Any(a => a.Kind is SyncActionKind.Upload or SyncActionKind.AcquireLockThenUpload or SyncActionKind.SaveSideVersion))
+                continue;
             var planned = new Planned(one.Key, one.Path, input, plan, one.State, one.Project, one.Remote);
             var name = (planned.Project.Id, NameKey(planned.Path.Name));
             if (!byName.TryGetValue(name, out var unit))
@@ -1740,7 +1745,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
         // refusal made again is not news (SetRefusal).
         var before = (st.Refusal, st.RefusalKind);
         refusalsBefore[st] = before;
-        st.Refusal = null; st.RefusalKind = null; st.NewerWaiting = false; st.RemovedWaiting = false;
+        st.Refusal = null; st.RefusalKind = null; st.WaitUntil = null; st.NewerWaiting = false; st.RemovedWaiting = false;
         try
         {
             foreach (var action in planned.Plan.Actions)

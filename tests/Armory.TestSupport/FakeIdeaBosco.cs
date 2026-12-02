@@ -86,6 +86,14 @@ public sealed partial class FakeIdeaBosco : FakeHttpServer
     /// <summary>When false, blob-url answers 503 {"error":"armory_storage_not_configured"}. Default true.</summary>
     public bool StorageConfigured { get => _storageConfigured; set => _storageConfigured = value; }
 
+    /// <summary>idea-app 0476: when set, a PUT for bytes storage does not hold yet answers 409
+    /// {"error": reason, "message": words}, as a storage limit does. Null (the default) refuses nothing.</summary>
+    public (string Reason, string Words)? UploadLimit { get; set; }
+
+    /// <summary>How many PUT URLs blob-url was asked for (answered or refused).</summary>
+    public int PutUrlRequests => Volatile.Read(ref _putUrlRequests);
+    private int _putUrlRequests;
+
     public ConnectRateLimits RateLimits { get; } = new();
 
     /// <summary>Extra headers blob-url returns, and signs, for the client to send with the S3 request. Empty by default.</summary>
@@ -168,6 +176,11 @@ public sealed partial class FakeIdeaBosco : FakeHttpServer
         if (!StorageConfigured) return FakeResponse.Json(503, new JsonObject { ["error"] = "armory_storage_not_configured" });
 
         var key = ContentObjectKey.FromHash(hash);
+        if (method == "PUT")
+        {
+            Interlocked.Increment(ref _putUrlRequests);
+            if (UploadLimit is { } limit && !S3.Objects.ContainsKey(key)) return Error(409, limit.Reason, limit.Words);
+        }
         var signedHeaders = new Dictionary<string, string>(BlobUrlHeaders, StringComparer.OrdinalIgnoreCase);
         var headers = new JsonObject();
         foreach (var (name, value) in signedHeaders) headers[name] = value;

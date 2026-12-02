@@ -371,6 +371,7 @@ internal sealed class FileState
     private string? brokenBy;
     private string? refusal;
     private string? refusalKind;
+    private DateTimeOffset? waitUntil;
     private bool releaseNotChecked;
     private bool newerWaiting;
     private string? newerAuthor;
@@ -441,6 +442,9 @@ internal sealed class FileState
     public string? BrokenBy { get => brokenBy; set => Set(ref brokenBy, value); }
     public string? Refusal { get => refusal; set => Set(ref refusal, value); }
     public string? RefusalKind { get => refusalKind; set => Set(ref refusalKind, value); }
+    // A storage limit's refusal (idea-app 0476): this file's upload is not asked for again before
+    // this time, and its refusal stands meanwhile. A daily limit waits a day, a full project an hour.
+    public DateTimeOffset? WaitUntil { get => waitUntil; set => Set(ref waitUntil, value); }
     public bool ReleaseNotChecked { get => releaseNotChecked; set => Set(ref releaseNotChecked, value); }
     public bool NewerWaiting { get => newerWaiting; set => Set(ref newerWaiting, value); }
     public string? NewerAuthor { get => newerAuthor; set => Set(ref newerAuthor, value); }
