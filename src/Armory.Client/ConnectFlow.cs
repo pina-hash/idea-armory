@@ -54,36 +54,69 @@ public sealed class ConnectFlow(HttpClient siteHttp, Uri site, IBrowserLauncher 
     internal static string Challenge(string verifier) => Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
     internal static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
+    // Every connection is answered on its own (0.6.5): a browser opens spare connections ahead
+    // of time (Chrome and Edge both do) that never send a request, and one answered at a time,
+    // ten seconds each, could keep the real callback waiting until the window gave up. The first
+    // callback with the right state wins; everything else is answered and closed.
     private static async Task<string> WaitForCodeAsync(TcpListener listener, string state, Action openBrowser, CancellationToken ct)
     {
+        var won = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         openBrowser();
-        while (true)
+        var accepting = AcceptAllAsync(listener, state, won, stop.Token, ct);
+        try
         {
-            using var client = await listener.AcceptTcpClientAsync(ct);
-            await using var stream = client.GetStream();
-            // A connection that never sends a request must not stall the sign-in.
-            using var slow = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            slow.CancelAfter(TimeSpan.FromSeconds(10));
-            string? target;
-            try { target = await ReadRequestTargetAsync(stream, slow.Token); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { continue; }
-            catch (IOException) { continue; }
-            if (target is null) { await RespondAsync(stream, 400, "Bad request.", ct); continue; }
-            var question = target.IndexOf('?', StringComparison.Ordinal);
-            var path = question < 0 ? target : target[..question];
-            if (path != "/callback") { await RespondAsync(stream, 404, "Not found.", ct); continue; }
-            var query = ParseQuery(question < 0 ? "" : target[(question + 1)..]);
-            query.TryGetValue("state", out var returnedState);
-            query.TryGetValue("code", out var code);
-            if (returnedState is null || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(returnedState), Encoding.ASCII.GetBytes(state)))
+            using (ct.Register(() => won.TrySetCanceled(ct))) return await won.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await accepting.ConfigureAwait(false); } catch (OperationCanceledException) { } catch (SocketException) { } catch (ObjectDisposedException) { }
+        }
+    }
+
+    // Answers run on the caller's token, not the accept loop's: the winning page is still answered
+    // after the loop stops.
+    private static async Task AcceptAllAsync(TcpListener listener, string state, TaskCompletionSource<string> won, CancellationToken accept, CancellationToken answer)
+    {
+        while (!accept.IsCancellationRequested)
+        {
+            var client = await listener.AcceptTcpClientAsync(accept).ConfigureAwait(false);
+            _ = Task.Run(() => AnswerAsync(client, state, won, answer), CancellationToken.None);
+        }
+    }
+
+    private static async Task AnswerAsync(TcpClient client, string state, TaskCompletionSource<string> won, CancellationToken ct)
+    {
+        using (client)
+        {
+            try
             {
-                // A stray or forged request cannot cancel a real sign-in: keep waiting.
-                await RespondAsync(stream, 400, "This sign-in link does not match. Go back to Armory and click Connect again.", ct);
-                continue;
+                await using var stream = client.GetStream();
+                // A connection that never sends a request is dropped after ten seconds, alone.
+                using var slow = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                slow.CancelAfter(TimeSpan.FromSeconds(10));
+                var target = await ReadRequestTargetAsync(stream, slow.Token).ConfigureAwait(false);
+                if (target is null) { await RespondAsync(stream, 400, "Bad request.", slow.Token).ConfigureAwait(false); return; }
+                var question = target.IndexOf('?', StringComparison.Ordinal);
+                var path = question < 0 ? target : target[..question];
+                if (path != "/callback") { await RespondAsync(stream, 404, "Not found.", slow.Token).ConfigureAwait(false); return; }
+                var query = ParseQuery(question < 0 ? "" : target[(question + 1)..]);
+                query.TryGetValue("state", out var returnedState);
+                query.TryGetValue("code", out var code);
+                if (returnedState is null || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(returnedState), Encoding.ASCII.GetBytes(state)))
+                {
+                    // A stray or forged request cannot cancel a real sign-in: keep waiting.
+                    await RespondAsync(stream, 400, "This sign-in link does not match. Go back to Armory and click Connect again.", slow.Token).ConfigureAwait(false);
+                    return;
+                }
+                if (string.IsNullOrEmpty(code)) { await RespondAsync(stream, 400, "The sign-in did not finish. Go back to Armory and click Connect again.", slow.Token).ConfigureAwait(false); return; }
+                // The code is taken before the page is answered, so a browser that closes the tab
+                // at once still connects the computer.
+                won.TrySetResult(code);
+                await RespondAsync(stream, 200, "This computer is connected to Armory. You can close this tab.", slow.Token).ConfigureAwait(false);
             }
-            if (string.IsNullOrEmpty(code)) { await RespondAsync(stream, 400, "The sign-in did not finish. Go back to Armory and click Connect again.", ct); continue; }
-            await RespondAsync(stream, 200, "This computer is connected to Armory. You can close this tab.", ct);
-            return code;
+            catch (Exception error) when (error is OperationCanceledException or IOException or SocketException or ObjectDisposedException) { }
         }
     }
 
@@ -135,6 +168,7 @@ public sealed class ConnectFlow(HttpClient siteHttp, Uri site, IBrowserLauncher 
         HttpResponseMessage response;
         try { response = await siteHttp.SendAsync(request, ct); }
         catch (HttpRequestException) { throw new ConnectException("ideabosco.com could not be reached. Check the internet connection and try again."); }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { throw new ConnectException("ideabosco.com took too long to finish the sign-in. Click Connect again."); }
         using (response)
         {
             switch ((int)response.StatusCode)

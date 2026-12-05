@@ -1128,6 +1128,9 @@ public sealed partial class SyncEngine
             // A file the scan could not read is left as it is: its read-only bit is the last one
             // read, not the disk's (feedback N4), and a later pass that can read it applies the rule.
             // A carried unit's file gets its bit with its bytes, and the rule from a later pass.
+            // What the next pass's plan reads as "read-only when the last pass ended" (SeenReadOnly).
+            if (!TryLocal(st.Path, out var seen)) st.SeenReadOnly = false;
+            else if (!seen.Unread) st.SeenReadOnly = seen.ReadOnly;
             if (st.FileId is not { } id || Fenced(st) || !TryLocal(st.Path, out var file) || file.Unread) continue;
             // Archived (decision D8): its files are left as they are.
             if (state.Projects.GetValueOrDefault(st.ProjectId) is { Archived: true }) continue;
@@ -1174,6 +1177,7 @@ public sealed partial class SyncEngine
             for (var i = 0; i < batch.Count; i++)
             {
                 changed[i].AppliedOwnership = batch[i].Ownership;
+                changed[i].SeenReadOnly = CheckoutRules.IsReadOnlyOnDisk(batch[i].Ownership);
                 local[batch[i].Path.Value] = local[batch[i].Path.Value] with { ReadOnly = CheckoutRules.IsReadOnlyOnDisk(batch[i].Ownership) };
             }
         }

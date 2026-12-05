@@ -165,6 +165,42 @@ internal static class Updates
     internal static bool RestartNow(RestartState s)
         => s.ReadyFor >= RestartAfterReady && !s.WindowShowing && !s.SolidWorksRunning && !s.Moving && s.Waiting == 0 && !s.Paused && !s.Quitting;
 
+    // Smaller than this is not a setup (a Velopack setup is tens of megabytes): an error page or a cut-off body.
+    internal const long SmallestSetup = 1024 * 1024;
+
+    // A download that lands whole or not at all: it is written beside the target as .part, its
+    // length checked against what the server said (and against SmallestSetup), and only then moved
+    // over the target. A cut-off download leaves no half setup behind for a silent run to start
+    // (an old copy's move onto the updating install runs whatever file is at the target).
+    internal static async Task DownloadWholeAsync(HttpClient http, Uri from, string target, CancellationToken ct, long smallest = SmallestSetup)
+    {
+        var part = target + ".part";
+        try
+        {
+            using var response = await http.GetAsync(from, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            var announced = response.Content.Headers.ContentLength;
+            long written;
+            await using (var source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+            await using (var file = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                await source.CopyToAsync(file, ct).ConfigureAwait(false);
+                await file.FlushAsync(ct).ConfigureAwait(false);
+                written = file.Length;
+            }
+            if (announced is { } expected && written != expected)
+                throw new IOException($"the download was cut off ({written:N0} of {expected:N0} bytes)");
+            if (written < smallest)
+                throw new IOException($"the download is too small to be a setup ({written:N0} bytes)");
+            File.Move(part, target, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(part)) File.Delete(part); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
     // What the updater says, in the log and the tray, for the version it found.
     internal static string ReadyWords(string version) => $"Armory {version} is ready. It starts by itself the next time nobody is using Armory.";
     internal static string MovingWords(string version) => $"Armory {version} is installing. Armory closes for a moment, then opens again by itself or at your next sign-in.";
@@ -310,9 +346,7 @@ internal sealed class Updater : IDisposable
         var setup = Path.Combine(Path.GetTempPath(), "IDEA Armory update", Updates.SetupName);
         Directory.CreateDirectory(Path.GetDirectoryName(setup)!);
         log.Info("updates: downloading " + Updates.SetupName + " for Armory " + latest + ", to move onto the install that updates itself");
-        using (var source = await http.GetStreamAsync(new Uri(Updates.Feed, Updates.SetupName)).ConfigureAwait(false))
-        await using (var target = File.Create(setup))
-            await source.CopyToAsync(target).ConfigureAwait(false);
+        await Updates.DownloadWholeAsync(http, new Uri(Updates.Feed, Updates.SetupName), setup, CancellationToken.None).ConfigureAwait(false);
         log.Info("updates: " + Updates.MovingWords(latest.ToString()));
         ready?.Invoke(Updates.MovingWords(latest.ToString()));
         Process.Start(new ProcessStartInfo(setup, "--silent") { UseShellExecute = false });

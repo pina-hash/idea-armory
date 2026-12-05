@@ -17,7 +17,7 @@ namespace Armory.EndToEnd.Tests;
 // Crashes land inside passes and inside check outs, check ins and undos, and the connection drops
 // inside them too, right after a lock was taken or let go (the pass carries on offline).
 // Even seeds move one file at a time and replay exactly; odd seeds move files several at once.
-// ARMORY_E2E_SEED=<n>
+// ARMORY_E2E_SEED=<n>, ARMORY_E2E_FIRST=<n> (where a run of ARMORY_E2E_SEEDS starts)
 // reproduces one seed (an odd one up to the order in which concurrent transfers finish); ARMORY_E2E_SEEDS=<count> changes the count (default 200);
 // ARMORY_E2E_TRACE=1 prints every step to standard error.
 public sealed class SeededRunTests(ITestOutputHelper output)
@@ -28,7 +28,9 @@ public sealed class SeededRunTests(ITestOutputHelper output)
     {
         var specific = Environment.GetEnvironmentVariable("ARMORY_E2E_SEED");
         var count = specific is not null ? 1 : int.TryParse(Environment.GetEnvironmentVariable("ARMORY_E2E_SEEDS"), out var c) ? c : 200;
-        var first = specific is not null ? int.Parse(specific, System.Globalization.CultureInfo.InvariantCulture) : 0;
+        // ARMORY_E2E_FIRST=<n> starts a long run at a seed CI never reaches (with ARMORY_E2E_SEEDS).
+        var first = specific is not null ? int.Parse(specific, System.Globalization.CultureInfo.InvariantCulture)
+            : int.TryParse(Environment.GetEnvironmentVariable("ARMORY_E2E_FIRST"), out var from) ? from : 0;
         var watch = Stopwatch.StartNew();
         await using var world = await World.StartAsync();
         var mentor = await world.PersonAsync(ScenarioTests.Mentor, admin: true);

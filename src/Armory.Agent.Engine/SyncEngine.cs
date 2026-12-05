@@ -920,7 +920,14 @@ public sealed partial class SyncEngine : IAsyncDisposable
         if (deps.Log is { } log)
             foreach (var problem in problems.Where(p => !loggedProblems.Contains(p) && !waitProblems.Contains(p))) log("sync: " + problem);
         loggedProblems.UnionWith(problems);
-        if (passScope is null) loggedProblems.IntersectWith(problems);
+        if (passScope is null)
+        {
+            loggedProblems.IntersectWith(problems);
+            // A whole pass that never waited for a file is past its wait, even when no plan ran
+            // for it (the program let go and nothing changed): its wait ends here, once.
+            foreach (var path in lockWaits.Keys.Where(p => !waitedThisPass.Contains(p)).ToArray()) LockReleased(path);
+            waitedThisPass.Clear();
+        }
         waitProblems.Clear();
     }
 
@@ -1567,9 +1574,19 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 return null;
             }
         }
+        // Saved past the read-only bit (0.6.5): the file was read-only when the last pass ended and
+        // the rule was last applied read-only, yet the scan finds it writable with bytes that are
+        // not the shared ones. Only someone clearing the bit makes that (a file made again was gone
+        // in between, and Armory's own writes set the rule with the bit), so those bytes are kept,
+        // never shared, even under a lock this computer took since.
+        if (st.SeenReadOnly && localFile is { ReadOnly: false, Unread: false } && localHash != st.BaseHash && st.AppliedOwnership is { } applied &&
+            CheckoutRules.IsReadOnlyOnDisk(applied))
+            st.SavedPastReadOnlyHash = localHash;
+        else if (st.SavedPastReadOnlyHash is not null && st.SavedPastReadOnlyHash != localHash)
+            st.SavedPastReadOnlyHash = null;
         var input = new SyncInput(path, st.Base, localHash, remoteRevision, ownership, false, isOnline, st.BreakNotice,
             saved, new SolidWorksRelease(project.PinnedRelease), st.Preserved, GateModeFor(project, localHash),
-            CheckoutMode.Explicit, RequestOf(st, open: false));
+            CheckoutMode.Explicit, RequestOf(st, open: false), SavedPastReadOnly: localHash is not null && st.SavedPastReadOnlyHash == localHash);
         var matters = isOnline && (Reconciler.OpenMatters(input) || RequestOf(st, open: true) != input.Request);
         return new Prepared(key, path, input, st, project, remote.File, matters);
     }
@@ -1719,9 +1736,16 @@ public sealed partial class SyncEngine : IAsyncDisposable
             }
             try
             {
+                waitedNow.Remove(planned.Key);
                 await ExecutePlannedAsync(planned, ct);
-                if (failedFiles.Count > 0 && failedFiles.Remove(planned.Key)) flight?.FileRecovered(planned.Key);
-                if (lockWaits.Count > 0) LockReleased(planned.Key);
+                // A plan that ended without an error may still have waited for the program holding
+                // the file (LockWait inside an action), or this pass's scan found it held and the
+                // plan could do nothing with it: either way it is still held, not let go.
+                if (!waitedNow.Remove(planned.Key) && !scanHeld.Contains(planned.Key))
+                {
+                    if (failedFiles.Count > 0 && failedFiles.Remove(planned.Key)) flight?.FileRecovered(planned.Key);
+                    if (lockWaits.Count > 0) LockReleased(planned.Key);
+                }
             }
             // Signed out during the pass: a stop like going offline, never this file's problem.
             catch (Exception error) when (Stopped(error)) { online = false; }
@@ -2065,11 +2089,26 @@ public sealed partial class SyncEngine : IAsyncDisposable
             case InvalidDataException:
                 Problem(NoticeKinds.CantRead, path, "Armory couldn't read its safe copy of a save of it. It tries again by itself.", error.Message);
                 break;
+            case IOException when IsDiskFull(error):
+                // A big download or a safe copy on a full disk: "close any program" would send a student looking for the wrong thing.
+                Problem(NoticeKinds.CantRead, path, DiskFullWords, error.Message, $"No room on this computer for {name}");
+                break;
+            case PathTooLongException:
+                Problem(NoticeKinds.CantRead, path, PathTooLongWords, error.Message, $"The folder path to {name} is too long");
+                break;
             default:
                 Problem(NoticeKinds.CantRead, path, "Armory couldn't read or change it. Close any program that might be using it. Armory tries again by itself.", error.Message);
                 break;
         }
     }
+
+    // Windows' "There is not enough space on the disk" (112) and "Reached the end of the file" on a
+    // full disk (39), as an IOException's HResult (0x80070070, 0x80070027).
+    internal static bool IsDiskFull(Exception error)
+        => error is IOException && (error.HResult & 0xffff) is 112 or 39 && (error.HResult >>> 16) is 0x8007 or 0;
+
+    internal const string DiskFullWords = "This computer's disk is full. Delete files you don't need (the Recycle Bin and Downloads are good places to start). Armory tries again by itself.";
+    internal const string PathTooLongWords = "The folder path to this file is too long for Windows. Rename a folder to something shorter. Armory tries again by itself.";
 
     // Windows' sharing violation (32) and lock violation (33): another program has the file.
     internal static bool IsHeldByAnotherProgram(Exception error)
@@ -2090,6 +2129,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
     // the first time (never FileFailed, so no repeatedFailure incident), and a pass soon after.
     private void LockWait(string path, string raw, string? detail = null)
     {
+        waitedNow.Add(path);
+        waitedThisPass.Add(path);
         var name = NameOf(path);
         if (!lockWaits.ContainsKey(path))
         {
@@ -2122,6 +2163,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
         }
         Problem(NoticeKinds.CantRead, path, "Armory couldn't make it read-only or writable yet. Close any program that might be using it. Armory tries again by itself.", raw);
     }
+
+    // Files whose plan, running now, waited for the program holding them (RunUnitAsync).
+    private readonly HashSet<string> waitedNow = new(StringComparer.OrdinalIgnoreCase);
+    // Files that waited since the last whole pass ended (LogNewProblems).
+    private readonly HashSet<string> waitedThisPass = new(StringComparer.OrdinalIgnoreCase);
 
     // A file that waited went through, or is gone: it waits no more.
     private void LockReleased(string path)

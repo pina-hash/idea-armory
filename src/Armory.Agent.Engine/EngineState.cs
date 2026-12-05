@@ -394,6 +394,8 @@ internal sealed class FileState
     private bool purged;
     private string? releaseHash;
     private string? keptHereHash;
+    private string? savedPastReadOnlyHash;
+    private bool seenReadOnly;
     private int? releaseYear;
 
     private void Set<T>(ref T field, T value)
@@ -494,6 +496,13 @@ internal sealed class FileState
     // computer only", the SolidWorks link's question before a save in a newer year). Since Armory
     // no longer refuses a newer year on its own, this choice is what keeps them here.
     public string? KeptHereHash { get => keptHereHash; set => Set(ref keptHereHash, value); }
+    // Bytes saved after someone cleared the read-only bit Armory set (0.6.5, seed 47605): the
+    // hash of those bytes, so a crash, or a lock taken since, never lets them become the shared
+    // version. They are kept as a kept copy (Reconciler SavedPastReadOnly); other bytes forget it.
+    public string? SavedPastReadOnlyHash { get => savedPastReadOnlyHash; set => Set(ref savedPastReadOnlyHash, value); }
+    // Whether the file was read-only on disk when the last pass ended (set by the read-only rule;
+    // false once the file is gone, so a file made again is a new file, never a cleared bit).
+    public bool SeenReadOnly { get => seenReadOnly; set => Set(ref seenReadOnly, value); }
 
     [JsonIgnore] public Revision? Base => BaseId is null ? null : new(BaseId, BaseHash, "");
     public void SetBase(Revision? revision) { BaseId = revision?.Id; BaseHash = revision?.Hash; }

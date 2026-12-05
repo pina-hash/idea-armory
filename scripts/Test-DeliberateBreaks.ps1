@@ -26,6 +26,13 @@ $cases = @(
         After = 'SyncActionKind.Upload'
     },
     @{
+        Name = 'save-past-read-only'
+        File = 'src/Armory.Core/Reconciler.cs'
+        Filter = 'Explicit_a_save_past_read_only_is_kept_and_never_shared'
+        Before = 'return input.Remote is { IsTombstone: false } ? Actions(kept, Refresh()) : Actions(kept); // MUTATION: a save past read-only shared'
+        After = 'return Actions(Commit()); // MUTATION: a save past read-only shared'
+    },
+    @{
         Name = 'torn-journal'
         File = 'src/Armory.Core/OfflineJournal.cs'
         Filter = 'Seeded_scenarios'

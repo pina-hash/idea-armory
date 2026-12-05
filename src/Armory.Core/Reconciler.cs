@@ -12,7 +12,12 @@ public sealed record SyncInput(VaultPath Path, Revision? Base, string? LocalHash
     LockOwnership Lock, bool IsOpen, bool IsOnline, bool LockWasBroken = false,
     SolidWorksRelease? SavedRelease = null, SolidWorksRelease? PinnedRelease = null, string? PreservedLocalHash = null,
     ReleaseGateMode ReleaseGate = ReleaseGateMode.Enforce,
-    CheckoutMode Checkout = CheckoutMode.Automatic, CheckoutRequest Request = CheckoutRequest.None);
+    CheckoutMode Checkout = CheckoutMode.Automatic, CheckoutRequest Request = CheckoutRequest.None, bool SavedPastReadOnly = false);
+// SavedPastReadOnly (0.6.5): the local bytes were saved after someone cleared the read-only bit
+// Armory had set, so they were saved without a check out whatever lock this device holds now
+// (a crash between taking a lock and making the file writable leaves the bit stale). In Explicit
+// mode such bytes are always kept as a kept copy and never become the shared version: both saves
+// survive, and the student's is never lost and never shared.
 // ReleaseNotChecked marks a SolidWorks upload accepted by a Warn gate without a readable release.
 // Why names the reason for every SaveSideVersion in Explicit mode; it is always null in Automatic.
 public sealed record SyncAction(SyncActionKind Kind, string? Reason = null, bool ReleaseNotChecked = false, SideVersionReason? Why = null);
@@ -65,6 +70,13 @@ public static class Reconciler
             SyncAction Commit() => new(input.Lock == LockOwnership.ThisDevice ? SyncActionKind.Upload : SyncActionKind.AcquireLockThenUpload, null, releaseNotChecked);
             SyncAction Keep(SideVersionReason why) => new(SyncActionKind.SaveSideVersion, "Keep local bytes as this student's named side version.",
                 releaseNotChecked, explicitCheckout ? why : null);
+            // Explicit: bytes saved past the read-only bit are kept, never shared (seed 47605: a
+            // crash inside a re-add left the bit stale and a forced save became the shared version).
+            if (explicitCheckout && input.SavedPastReadOnly)
+            {
+                var kept = Keep(input.Remote is { IsTombstone: false } && remoteChanged ? SideVersionReason.Conflict : SideVersionReason.ChangedWithoutCheckOut);
+                return input.Remote is { IsTombstone: false } ? Actions(kept, Refresh()) : Actions(kept); // MUTATION: a save past read-only shared
+            }
             // Explicit: adding a file (no server record, and no live base: a tracked file whose
             // record is missing is not an add), or re-adding a removed name (which revives its
             // history), takes the lock and shares the first version at once.
@@ -131,6 +143,8 @@ public static class Reconciler
             // The release gate refuses before anything is written.
             if (IsSolidWorks(input.Path) && !SolidWorksVersionGate.Decide(input.SavedRelease, input.PinnedRelease, input.ReleaseGate).Allowed) return false;
             var explicitCheckout = input.Checkout == CheckoutMode.Explicit;
+            // Saved past the read-only bit: kept, then the shared version brought back when there is one.
+            if (explicitCheckout && input.SavedPastReadOnly) return input.Remote is { IsTombstone: false };
             // An add (or a re-add) is shared at once, open or not.
             if (explicitCheckout && ((input.Remote is null && input.Base is not { IsTombstone: false }) ||
                 (input.Remote is { IsTombstone: true } && (input.Base is null || SameRevision(input.Base, input.Remote)))))

@@ -304,6 +304,46 @@ public sealed partial class ClientTests
         Assert.True(typeof(ArmoryClientException).IsAssignableFrom(typeof(StorageTransferException)));
     }
 
+    // 0.6.5: a safe copy whose bytes are not the ones promised never becomes a stored object
+    // under that hash (storage would keep it and every download would refuse it for good), and
+    // storage offering a body of the wrong length is refused before a byte reaches the disk.
+    [PostgresFact]
+    public async Task Bytes_that_are_not_the_promised_ones_are_never_stored_and_a_wrong_length_download_writes_nothing()
+    {
+        await using var env = await Env.StartAsync();
+        var (_, mentor, _, _) = env.SignedIn("pina@ideabosco.test", admin: true);
+        var project = await mentor.CreateProjectAsync("Robot", null, Guid.NewGuid());
+        await mentor.AddMemberAsync(project, "alex.kim@students.test", MemberRole.Student, Guid.NewGuid());
+        var (sessions, alex, _, _) = env.SignedIn("alex.kim@students.test");
+        var trouble = new StorageTrouble(new FakeNetworkHandler(env.S3));
+        using var storage = new HttpClient(trouble);
+        var blobs = new BlobClient(env.Http, storage, env.Site.BaseUri, sessions);
+        var bytes = RandomNumberGenerator.GetBytes(40_000);
+        var hash = Hash(bytes);
+        var changed = (byte[])bytes.Clone();
+        changed[20_000] ^= 0x5a;
+        var before = env.S3.Objects.Count;
+        Assert.IsType<UploadSourceChangedException>(await Assert.ThrowsAnyAsync<StorageTransferException>(
+            () => blobs.UploadAsync(project, hash, bytes.Length, () => new MemoryStream(changed))));
+        await Assert.ThrowsAsync<UploadSourceChangedException>(() => blobs.UploadAsync(project, hash, bytes.Length, () => new MemoryStream(bytes[..39_000])));
+        Assert.Equal(before, env.S3.Objects.Count); // nothing stored under the hash
+        // The right bytes go through afterwards (the URL was never spent on a stored object).
+        Assert.True(await blobs.UploadAsync(project, hash, bytes.Length, () => new MemoryStream(bytes)));
+        Assert.Contains(env.S3.Objects.Values, stored => stored.AsSpan().SequenceEqual(bytes));
+
+        var device = await alex.RegisterDeviceAsync("laptop", Guid.NewGuid());
+        var file = await alex.CreateFileAsync(project, "", "Gearbox.SLDASM", device, Guid.NewGuid());
+        await alex.AcquireLockAsync(file, device, Guid.NewGuid());
+        await alex.CommitVersionWithReleaseAsync(file, null, ContentObjectKey.FromHash(hash), hash, bytes.Length, device, Guid.NewGuid(), null);
+        trouble.Answer = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[bytes.Length * 2]) };
+        var disk = new MemoryStream();
+        Assert.Contains("offered 80,000 bytes", (await Assert.ThrowsAsync<HashMismatchException>(() => blobs.DownloadAsync(project, hash, bytes.Length, disk))).Message);
+        Assert.Equal(0, disk.Length);
+        trouble.Answer = null;
+        await blobs.DownloadAsync(project, hash, bytes.Length, disk);
+        Assert.Equal(bytes, disk.ToArray());
+    }
+
     // Storage that answers (or fails) as the test says, else as the fake storage does.
     private sealed class StorageTrouble(HttpMessageHandler inner) : DelegatingHandler(inner)
     {

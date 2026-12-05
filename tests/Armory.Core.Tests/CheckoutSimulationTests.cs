@@ -435,7 +435,10 @@ internal sealed class CheckoutSimulation
                 request = CheckoutRequest.CheckIn;
             var input = new SyncInput(path, file.Base, file.Observed, server.Latest.GetValueOrDefault(path), ownership, open, client.Online,
                 server.BreakNotices.Contains((client.Device, path)), PreservedLocalHash: file.Preserved,
-                Checkout: CheckoutMode.Explicit, Request: request);
+                Checkout: CheckoutMode.Explicit, Request: request,
+                // The agent notices the cleared bit at the scan that reads the forced bytes and keeps
+                // that mark with those bytes (FileState.SavedPastReadOnlyHash) until they are kept.
+                SavedPastReadOnly: file.Observed is { } seen && seen != file.Base?.Hash && savedWithoutCheckOut.Contains(seen));
             var plan = Reconciler.Plan(input);
             if (!client.Online)
             {

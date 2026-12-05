@@ -190,14 +190,17 @@ public sealed class GlitchDetector
             case FlightKind.WindowAction:
                 lock (gate) return Failing ? null : GlitchRules.SlowAction(e);
             case FlightKind.PassStart:
-                lock (gate) sleptDuringPass = false;
+                // 0.6.5 (dea68d90, IDEA-06, Dec 2): a pass that starts between "going to sleep" and
+                // the wake (the engine ran once more as Windows suspended it) slept from its start,
+                // and Windows may deliver the wake only after that pass has ended.
+                lock (gate) sleptDuringPass = asleep;
                 return null;
             case FlightKind.Power:
                 lock (gate) PowerChanged(e);
                 return null;
             case FlightKind.PassEnd:
                 bool slept;
-                lock (gate) { if (Failing) return null; slept = sleptDuringPass; }
+                lock (gate) { if (Failing) return null; slept = sleptDuringPass || asleep; }
                 return GlitchRules.SlowPass(e, slept);
             case FlightKind.RepairedCheckout: return GlitchRules.RepairedCheckout(e);
             case FlightKind.ReadOnlyBroken: return GlitchRules.ReadOnlyBroken(e);

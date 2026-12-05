@@ -373,12 +373,22 @@ internal sealed partial class AgentHost : IAsyncDisposable
     {
         // A shared computer: a new sign-in is a new student (Add a student).
         if (SharedComputer) { await AddProfileAsync(); return; }
+        // "Open the browser again" while a sign-in waits (0.6.5): that sign-in stops and a new one
+        // opens the browser at once. It used to do nothing, so a browser that never opened, or a
+        // tab closed by mistake, left the window waiting until Armory was ended in Task Manager.
         CancellationTokenSource cancel;
+        CancellationTokenSource? previous;
         lock (gate)
         {
-            if (connecting is not null) return;
+            previous = connecting;
             connecting = cancel = new CancellationTokenSource();
         }
+        if (previous is not null)
+        {
+            log.Info("connect: the browser opened again");
+            try { previous.Cancel(); } catch (ObjectDisposedException) { }
+        }
+        bool Mine() { lock (gate) return ReferenceEquals(connecting, cancel); }
         try
         {
             SetConnect("waitingForBrowser", "Finish signing in with your school Google account in the browser. This window updates by itself.");
@@ -408,17 +418,18 @@ internal sealed partial class AgentHost : IAsyncDisposable
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
             log.Info("connect: canceled");
-            SetConnect("idle", null);
+            // A sign-in replaced by a newer one leaves the window to the newer one.
+            if (Mine()) SetConnect("idle", null);
         }
         catch (ConnectException error)
         {
             log.Error("connect: failed" + (error.Status is { } status ? " (" + status + ")" : ""));
-            SetConnect("failed", error.Message);
+            if (Mine()) SetConnect("failed", error.Message);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             log.Error("connect: failed", error);
-            SetConnect("failed", "That sign-in didn't finish. Check that you're online, then try again.");
+            if (Mine()) SetConnect("failed", "That sign-in didn't finish. Check that you're online, then try again.");
         }
         finally
         {

@@ -13,7 +13,8 @@ public sealed class SessionManager
     private readonly HttpClient http;
     private readonly ISecretStore secrets;
     private readonly TimeProvider clock;
-    private readonly SemaphoreSlim refreshGate = new(1, 1);
+    private readonly object refreshLock = new();
+    private Task<ArmorySession>? refreshing;
     private ArmorySession? session;
 
     public SessionManager(HttpClient http, ISecretStore secrets, TimeProvider? clock = null)
@@ -76,18 +77,48 @@ public sealed class SessionManager
         var margin = minimumLife is { } life && life > RefreshMargin ? life : RefreshMargin;
         var current = Current ?? throw new ArmorySignedOutException("This computer is not connected to Armory.");
         if (!forceRefresh && current.ExpiresAt - clock.GetUtcNow() > margin) return current;
-        await refreshGate.WaitAsync(cancellationToken);
-        try
+        Task<ArmorySession> flight;
+        lock (refreshLock)
         {
             var latest = Current ?? throw new ArmorySignedOutException("This computer is not connected to Armory.");
-            // Another caller refreshed while this one waited.
+            // Another caller refreshed while this one looked.
             if (!ReferenceEquals(latest, current) && latest.ExpiresAt - clock.GetUtcNow() > margin) return latest;
-            var refreshed = await RefreshAsync(latest, cancellationToken);
-            SessionStorage.Save(secrets, refreshed);
-            Volatile.Write(ref session, refreshed);
+            flight = refreshing ??= RefreshAndKeepAsync(latest);
+        }
+        // The caller may stop waiting, but the refresh itself is never cut off (0.6.5): refresh
+        // tokens rotate, and a request the server finished whose answer was dropped left this
+        // computer with a used token, which Supabase then refused for good, so the student had to
+        // connect again in the browser. It ends by its own HTTP timeout instead.
+        return await flight.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ArmorySession> RefreshAndKeepAsync(ArmorySession current)
+    {
+        try
+        {
+            await Task.Yield();
+            ArmorySession refreshed;
+            try { refreshed = await RefreshAsync(current, CancellationToken.None).ConfigureAwait(false); }
+            catch (ArmoryOfflineException) when (!ReferenceEquals(Volatile.Read(ref session), null))
+            {
+                // A refresh whose answer was lost (a timeout, a dropped connection) may have
+                // rotated the token on the server. Supabase gives the same new token to the same
+                // old one for a few seconds, so one try straight away picks it up instead of
+                // leaving this computer with a token it would later refuse for good.
+                refreshed = await RefreshAsync(current, CancellationToken.None).ConfigureAwait(false);
+            }
+            // A Sign out or a new sign-in while it ran wins: the new tokens are not kept.
+            if (ReferenceEquals(Volatile.Read(ref session), current))
+            {
+                SessionStorage.Save(secrets, refreshed);
+                Volatile.Write(ref session, refreshed);
+            }
             return refreshed;
         }
-        finally { refreshGate.Release(); }
+        finally
+        {
+            lock (refreshLock) refreshing = null;
+        }
     }
 
     private async Task<ArmorySession> RefreshAsync(ArmorySession current, CancellationToken cancellationToken)
@@ -105,7 +136,8 @@ public sealed class SessionManager
         {
             if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
-                SignOut();
+                // Only the sign-in this refresh was for ends: a newer one made meanwhile stays.
+                if (ReferenceEquals(Volatile.Read(ref session), current)) SignOut();
                 throw new ArmorySignedOutException("This computer's Armory sign-in ended. Connect it again.");
             }
             if (!response.IsSuccessStatusCode) throw new ArmoryOfflineException($"Armory sign-in service answered {(int)response.StatusCode}.");
