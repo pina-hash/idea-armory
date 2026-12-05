@@ -15,8 +15,10 @@ public enum ProjectReleaseGate { Warn, Enforce }
 // server does not send the flag (a server older than 0232). CanTakeBack is the server's
 // can_take_back (v0.3, 0233: mentor, CAD lead or site admin), or null from a server older than
 // 0233, which never sends it.
+// ClassName and ClassId (idea-app 0478): the class section the project follows, as the website
+// names it ("IDEA209H Block 2"), or null for a project that follows no class and from an older server.
 public sealed record RemoteProject(Guid Id, string Name, int? Season, MemberRole Role, int PinnedRelease, ProjectReleaseGate ReleaseGate, bool Archived,
-    bool? CanTakeBack = null);
+    bool? CanTakeBack = null, string? ClassName = null, Guid? ClassId = null);
 public sealed record RemoteVersion(Guid Id, string Hash, long Bytes, string Author, DateTimeOffset CreatedAt, int? SavedRelease, bool? ReleaseChecked);
 public sealed record RemoteLock(string HolderEmail, Guid HolderDeviceId, string? HolderDeviceName, DateTimeOffset AcquiredAt,
     DateTimeOffset? BrokenAt, string? BrokenBy, string? BrokenHolderEmail, Guid? BrokenHolderDeviceId)
@@ -186,7 +188,9 @@ public sealed partial class ArmoryApi(PostgrestClient rest)
         => Array(await rest.CallAsync("armory_my_projects", Args(), ct)).Select(p => new RemoteProject(
             Guid.Parse(p["id"]!.GetValue<string>()), p["name"]!.GetValue<string>(), p["season"]?.GetValue<int>(), ParseRole(p["role"]!.GetValue<string>()),
             p["pinned_release"]!.GetValue<int>(), p["release_gate"]!.GetValue<string>() == "enforce" ? ProjectReleaseGate.Enforce : ProjectReleaseGate.Warn,
-            p["archived"]?.GetValue<bool>() ?? false, p["can_take_back"] is JsonValue take ? take.GetValue<bool>() : null)).ToArray();
+            p["archived"]?.GetValue<bool>() ?? false, p["can_take_back"] is JsonValue take ? take.GetValue<bool>() : null,
+            p["class"] is JsonValue cls && cls.TryGetValue<string>(out var className) && !string.IsNullOrWhiteSpace(className) ? className.Trim() : null,
+            p["class_id"] is JsonValue section && section.TryGetValue<string>(out var sectionId) && Guid.TryParse(sectionId, out var classId) ? classId : null)).ToArray();
 
     // v0.3 (0233). When the project was deleted forever, or null (it exists, or it never did,
     // or the caller was only removed from it). Any signed-in user may ask.
