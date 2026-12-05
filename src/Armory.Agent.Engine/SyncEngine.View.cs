@@ -615,7 +615,7 @@ public sealed partial class SyncEngine
             projects.Add(new ProjectView(project.Id.ToString(), project.Name, project.Archived, project.Role, project.CanTakeBack,
                 folders.OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase).Select(f => new FolderView(f.Key, f.Key.Length == 0 ? project.Name : f.Key[(f.Key.LastIndexOf('/') + 1)..],
                     f.Value.Count, f.Value.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToArray())).ToArray(),
-                project.PinnedRelease, folders.Values.Sum(rows => rows.Count(r => r.NewerThanPin))));
+                project.PinnedRelease, folders.Values.Sum(rows => rows.Count(r => r.NewerThanPin)), project.ClassName, project.ClassId?.ToString()));
 
             void Add(string folder, FileRowView row)
             {

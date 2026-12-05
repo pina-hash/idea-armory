@@ -985,6 +985,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 ps.Archived = project.Archived;
                 // Force check in shows exactly when the server says so (v0.3, can_take_back).
                 ps.TakeBack = project.CanTakeBack;
+                ps.ClassName = project.ClassName;
+                ps.ClassId = project.ClassId;
                 if (ps.Departed) { ps.Departed = false; purgeAsked.Remove(ps.Id); }
                 ps.Usable = VaultPath.TryValidateName(project.Name, out _) && names[project.Name] == 1;
                 if (!ps.Usable)

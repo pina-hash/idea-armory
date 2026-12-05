@@ -44,8 +44,10 @@ public sealed record SyncView(string State, string Line, string? Detail, int Pen
 public sealed record MyFileView(string? FileId, string Path, string Name, string Project, string Status, string? Note, CheckoutView Checkout);
 // PinnedRelease: the SolidWorks year the project uses. NewerThanPinCount: its files whose
 // version in Armory was saved in a newer SolidWorks (the newerRelease notice lists them).
+// ClassName (0.6.5): the class the project follows, as the website names it, or null; ClassId
+// is that class section's id, which the window groups by.
 public sealed record ProjectView(string Id, string Name, bool Archived, string Role, bool CanTakeBack, IReadOnlyList<FolderView> Folders,
-    int PinnedRelease, int NewerThanPinCount);
+    int PinnedRelease, int NewerThanPinCount, string? ClassName = null, string? ClassId = null);
 // Path is in the project ("" for its top folder); FileCount counts the files directly in it.
 public sealed record FolderView(string Path, string Name, int FileCount, IReadOnlyList<FileRowView> Files);
 // SavedRelease: the SolidWorks year its version in Armory was saved in, when known (the server

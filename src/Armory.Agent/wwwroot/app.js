@@ -2517,6 +2517,23 @@
 	 *  project's card: where you are (Project › Folder › Subfolder), the folder's keys, and
 	 *  its folders and files, every file with who has it checked out. Files dragged in from
 	 *  File Explorer drop into the open folder. */
+	// The projects under their classes, or null when they are not grouped (few projects, a
+	// search, or no project follows a class). Classes in natural order ("Block 2" before
+	// "Block 10"), each class's projects as the list had them, no class last.
+	function projectGroups(projects, wanted) {
+		if (!wanted || !projects.some(function (p) { return p.className; })) return null;
+		var byId = {}, groups = [], other = { name: 'Other projects', projects: [] };
+		projects.forEach(function (p) {
+			if (!p.className) { other.projects.push(p); return; }
+			var id = p.classId || p.className;
+			if (!byId[id]) groups.push(byId[id] = { name: p.className, projects: [] });
+			byId[id].projects.push(p);
+		});
+		groups.sort(function (a, b) { return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }); });
+		if (other.projects.length) groups.push(other);
+		return groups;
+	}
+
 	function browserHtml(v) {
 		var projects = v.projects || [];
 		var html = '<section class="group top browser-group" aria-labelledby="proj-label" data-part="browser">';
@@ -2537,7 +2554,7 @@
 		var archivedCount = projects.filter(function (p) { return p.archived && p.id !== place.project.id; }).length;
 		var shownProjects = projects.filter(function (p) {
 			if (p.id === place.project.id) return true;
-			if (findText) return p.name.toLowerCase().indexOf(findText) >= 0;
+			if (findText) return p.name.toLowerCase().indexOf(findText) >= 0 || (p.className || '').toLowerCase().indexOf(findText) >= 0;
 			return !(many && p.archived && !ui.showArchived);
 		});
 		if (many) {
@@ -2545,17 +2562,24 @@
 				'<input class="field" id="project-find" data-key="project-find" type="search" value="' + esc(ui.projectFind) + '" placeholder="Class, team or project name" autocomplete="off" spellcheck="false"' +
 				' data-tip="Show only the projects whose name has these letters. The project you have open stays."></div>';
 		}
-		html += '<div class="pads" role="tablist" aria-labelledby="proj-label">';
-		shownProjects.forEach(function (p) {
+		function padHtml(p) {
 			var on = p.id === place.project.id;
 			var pi = ui.index.projects[p.id];
-			html +=
-				'<button class="pad project-pad" type="button" role="tab" id="tab-' + esc(p.id) + '" aria-selected="' + on + '" aria-controls="project-panel"' +
+			return '<button class="pad project-pad" type="button" role="tab" id="tab-' + esc(p.id) + '" aria-selected="' + on + '" aria-controls="project-panel"' +
 				' data-action="project" data-project="' + esc(p.id) + '" data-key="tab-' + esc(p.id) + '"' +
 				tipAttr('tab', { name: p.name, archived: p.archived, newer: p.newerThanPinCount || 0, year: p.pinnedRelease }) + '>' +
 				'<span class="pad-name">' + esc(p.name) + '</span><span class="pad-sub">' + esc(p.archived ? 'Archived' : plural(pi.under[''] || 0, 'file', 'files')) + '</span></button>';
+		}
+		// 0.6.5 (note c07dae36, idea-app 0478): with many projects, each class's projects sit
+		// under its name, in class order, and projects that follow no class come last. A search
+		// shows one flat list (it matches a class name too).
+		var groups = projectGroups(shownProjects, many && !findText);
+		if (!groups) html += '<div class="pads" role="tablist" aria-labelledby="proj-label">' + shownProjects.map(padHtml).join('') + '</div>';
+		else groups.forEach(function (g, i) {
+			var id = 'proj-group-' + i;
+			html += '<p class="label pad-group-label" id="' + id + '">' + esc(g.name) + '</p>' +
+				'<div class="pads" role="tablist" aria-labelledby="proj-label ' + id + '">' + g.projects.map(padHtml).join('') + '</div>';
 		});
-		html += '</div>';
 		if (many && findText && shownProjects.length === 1 && !(place.project.name.toLowerCase().indexOf(findText) >= 0))
 			html += '<p class="group-help">No other project has that in its name.</p>';
 		if (many && !findText && archivedCount)

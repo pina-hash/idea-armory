@@ -150,6 +150,18 @@ try {
         const pads = () => page.locator('.project-pad').count();
         const all = many.projects.length, archived = many.projects.filter(x => x.archived).length;
         assert.equal(await pads(), all - archived);
+        // 0.6.5 (idea-app 0478): grouped under their classes, in class order, no class last.
+        assert.deepEqual(await page.locator('.pad-group-label').allInnerTexts().then(t => t.map(x => x.toLowerCase())),
+            ['idea100 section 1', 'idea100 section 3', 'idea209h block 2', 'idea209h block 3', 'idea209h block 4', 'other projects']);
+        assert.equal(await page.locator('.pads[role="tablist"]').count(), 6);
+        const block3 = await page.locator('.pad-group-label:text-is("IDEA209H Block 3") + .pads .pad-name').allInnerTexts();
+        assert.deepEqual(block3.map(n => n.toLowerCase()), ['idea 209h block 3', 'launcher b3 team 1', 'launcher b3 team 2', 'launcher b3 team 3']);
+        // A search matches a class name too, as one flat list.
+        await page.locator('#project-find').fill('section 1');
+        await page.waitForTimeout(260);
+        assert.equal(await page.locator('.pad-group-label').count(), 0);
+        assert.deepEqual((await page.locator('.project-pad .pad-name').allInnerTexts()).map(n => n.toLowerCase()),
+            ['robot 2027', 'idea 100 section 1', 'blade team 1', 'blade team 2']);
         await page.locator('#project-find').fill('b3');
         await page.waitForTimeout(260);
         const names = await page.locator('.project-pad .pad-name').allInnerTexts();
@@ -162,6 +174,7 @@ try {
         // The positive control: a student in a few projects sees no box at all.
         await page.evaluate(v => window.deliver({ type: 'view', view: v }), view);
         assert.equal(await page.locator('#project-find').count(), 0);
+        assert.equal(await page.locator('.pad-group-label').count(), 0);
         await context.close(); cases++;
         console.log(`Student notes passed: ${theme}, ${size.width}x${size.height}`);
     }

@@ -238,6 +238,8 @@
 	 * @property {FolderView[]} folders  a flat list, every folder once, empty ones too
 	 * @property {number} pinnedRelease  the SolidWorks year the project uses
 	 * @property {number} newerThanPinCount  its files saved in a newer SolidWorks (the newerRelease notice lists them)
+	 * @property {string|null} className  0.6.5: the class it follows, as the website names it ("IDEA209H Block 2"); null for none
+	 * @property {string|null} classId    that class section's id, which the project list groups by
 	 */
 
 	/**
