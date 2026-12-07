@@ -230,9 +230,9 @@ public static class BridgeMessages
     // and readMyFeedback, each with the requestId it answers.
     // Reveal: Show in Armory from File Explorer's right-click (the window on a file's detail, or
     // Team files at a folder; "" is Home).
-    public const string View = "view", FileDetail = "fileDetail", Activity = "activity", ActionResult = "actionResult", Reveal = "reveal";
+    public const string View = "view", FileDetail = "fileDetail", Activity = "activity", ActionResult = "actionResult", Reveal = "reveal", RevealProject = "revealProject";
     public const string WindowShot = "windowShot", MyFeedback = "myFeedback";
-    public static readonly IReadOnlyList<string> HostToPage = [View, FileDetail, Activity, ActionResult, WindowShot, MyFeedback, Reveal, NoticeItems];
+    public static readonly IReadOnlyList<string> HostToPage = [View, FileDetail, Activity, ActionResult, WindowShot, MyFeedback, Reveal, RevealProject, NoticeItems];
     public const string Ready = "ready", Connect = "connect", CancelConnect = "cancelConnect", SignOut = "signOut", Pause = "pause", Resume = "resume",
         OpenVault = "openVault", OpenFile = "openFile", LaunchFile = "launchFile", ShowInFolder = "showInFolder", CheckOut = "checkOut", CheckIn = "checkIn",
         UndoCheckOut = "undoCheckOut", TakeBack = "takeBack", CreateFolder = "createFolder", RenameFolder = "renameFolder", DeleteFolder = "deleteFolder",
@@ -286,6 +286,8 @@ public static class BridgeMessages
     // The requestId of an answer to something File Explorer or a notification asked for.
     public const string ShellRequest = "shell";
     public static string RevealMessage(string path) => JsonSerializer.Serialize(new { type = Reveal, path }, Json);
+    // The website's project link (0.6.7): the window on that project's top folder.
+    public static string RevealProjectMessage(string projectId) => JsonSerializer.Serialize(new { type = RevealProject, projectId }, Json);
     // The answer to readNoticeItems: the list's fields beside the type and requestId (items null
     // when the card is gone).
     public static string NoticeItemsMessage(string? requestId, string key, NoticeItemsView? items)
