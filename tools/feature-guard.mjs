@@ -102,7 +102,7 @@ export function controlsIn(text, file) {
 	const s = text.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<!--[\s\S]*?-->/g, '');
 	if (/\.(cs)$/.test(file)) {
 		// WinForms and WPF: Text = "Open", Content="Open", new Button { Text = "..." }
-		for (const m of s.matchAll(/\b(?:Text|Content|Header|ToolTipText)\s*=\s*\$?@?"([^"\\]{3,80})"/g)) {
+		for (const m of s.matchAll(/\b(?:Text|Content|Header|ToolTipText|Title|Label|Caption|ButtonText)\s*=\s*\$?@?"([^"\\]{3,80})"/g)) {
 			const t = norm(m[1]);
 			if (keep(t)) out.add(`control:${t}`);
 		}
