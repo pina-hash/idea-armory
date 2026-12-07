@@ -1,0 +1,8 @@
+{
+	"about": "What tools/feature-guard.mjs treats as user-facing: the Armory window. A removal needs docs/feature-removals/<slug>.md.",
+	"roots": ["src/Armory.Agent/wwwroot", "server"],
+	"extensions": [".html", ".js"],
+	"exclude": ["/demo/", "\\.test\\.", "node_modules"],
+	"routes": null,
+	"approvals": "docs/feature-removals"
+}

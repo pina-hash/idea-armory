@@ -1,0 +1,28 @@
+name: Feature guard
+# Never remove a feature without Mr. Pina's say (2026-12-07). tools/feature-guard.mjs lists every
+# button, link, option, label and action a push takes off a screen and fails unless it is put back
+# or recorded in docs/feature-removals/ with his own words or the control that replaces it.
+# Node only, no install, a few seconds.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Nothing leaves a screen without his say
+        env:
+          FEATURE_GUARD_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node --test tools/feature-guard-selftest.mjs
