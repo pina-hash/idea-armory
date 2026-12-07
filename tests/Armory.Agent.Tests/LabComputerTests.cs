@@ -109,6 +109,9 @@ public sealed class LabComputerTests
         Assert.True(click.Elapsed < TimeSpan.FromSeconds(2), $"the pick took {click.Elapsed.TotalSeconds:F1} s");
         // Answered: Alex is the one in use, the picker is gone, and the window says what happens now.
         Assert.Equal(Alex, lab.InUse);
+        // The one-time offer to protect a name with a PIN may follow a pick (OwnPin.Offer); it is
+        // not the picker asking who is using Armory, and Alex answers Not now.
+        if (lab.Host.View.Profiles is { Showing: true, Step.Kind: PickerSteps.OfferPin }) lab.Host.CancelPicker();
         Assert.False(lab.Profiles.Showing);
         Assert.Equal(Alex, lab.Host.Sessions.Current?.Email);
         Assert.Equal("Getting Armory ready for Alex.", lab.Host.View.Sync.Line);

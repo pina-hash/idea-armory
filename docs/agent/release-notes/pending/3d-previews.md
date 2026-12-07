@@ -1,5 +1,0 @@
-- Parts and assemblies in File detail can now turn in 3D: open the picture and choose 3D. Drag to turn it, scroll to zoom, double-click to fit it. The keyboard works too.
-- The 3D shape is made after you save, once SolidWorks is idle, and kept in the vault's own `.armory` folder, never in your project folder.
-- Large models are simplified so the view stays fast, and the view says so.
-- If no 3D shape can be made, you see the same flat picture as before.
-- This has not yet been run against real SolidWorks. It was built and tested with stand-ins only, so the first lab run may change how it captures shapes.

@@ -1,3 +1,0 @@
-- Open in IDEA Armory on a project's page on ideabosco.com now opens that project's folder in the Armory window
-- The link only shows the project: it never downloads, checks out or opens a file by itself
-- A project you are not on says so in plain words
