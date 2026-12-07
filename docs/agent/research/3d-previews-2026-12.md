@@ -93,6 +93,19 @@ To share a preview between computers:
   `.armory\previews` folder by hash.
 - The same caps on the server side (8 MB), and the same decoder checks on read.
 
+### Built: the website half (2026-12-07, idea-app ledger 1003, migration 0545)
+
+The sketch above, as built, differs in two ways: the preview is keyed by the SHA-256 of the
+`.armesh` blob itself (content addressed, like file bytes), and it lives in its own table
+(`armory_version_previews`), because `armory_versions` rows are immutable. The server cap is
+4 MiB, not 8 MB. After a check in of a part or assembly, `PreviewSender` (Armory.Agent.Engine)
+waits up to 10 minutes for the capture (it runs after the save, so the check in can come first),
+uploads the blob through the same blob-url flow, then calls `armory_attach_preview(version,
+hash, bytes)`. Best effort, memory only: a refusal or network problem is tried three times and
+dropped, and never fails a pass. The website (ideabosco.com, /armory/<project>) draws the
+current version's preview with its own WebGL viewer, read through the apps origin. Other
+computers do not download previews from the server yet.
+
 ## Lab steps (real SOLIDWORKS, not yet run)
 
 - **M1.** `GetTessTriangles(true)` out of process on a 5k, 50k and 200k triangle part: time,

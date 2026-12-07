@@ -598,6 +598,7 @@ public sealed partial class SyncEngine
                     st.SetBase(new(answer.VersionId.ToString(), f.Hash, state.Email!));
                     st.Preserved = null;
                     uploaded++;
+                    if (f.ProjectId is { } previewProject) previewSender?.Queue(previewProject, answer.VersionId, f.Hash!, st.Path);
                     runUploaded++;
                 }
                 else

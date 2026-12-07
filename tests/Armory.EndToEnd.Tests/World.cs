@@ -181,6 +181,8 @@ internal sealed class Computer : IAsyncDisposable
     // without SolidWorks). A link's records go to the engine made with it: tests that use one
     // don't restart.
     public FakeSolidWorksLink? SolidWorks { get; set; }
+    // Where this computer's 3D previews come from (null: none are sent). Takes effect at Restart.
+    public IPreviewMeshSource? Previews { get; set; }
     public Action<string>? CrashPoint { get; set; }
     public TestClock Clock { get; } = new();
     // This computer's flight recorder, across restarts (docs/agent/TELEMETRY.md).
@@ -254,7 +256,7 @@ internal sealed class Computer : IAsyncDisposable
             Files = Disk, Journal = Journal, Snapshots = Snapshots, State = State, Sessions = Sessions, Api = api,
             Blobs = new BlobClient(http, http, world.Site.BaseUri, Sessions, Flight) { StallAfter = StallAfter ?? BlobClient.DefaultStallAfter },
             ReleaseReader = ReleaseReader, Clock = Clock,
-            Log = line => { lock (Logged) Logged.Add(line); }, Recorder = Flight, Live = Feed, SolidWorks = SolidWorks,
+            Log = line => { lock (Logged) Logged.Add(line); }, Recorder = Flight, Live = Feed, SolidWorks = SolidWorks, Previews = Previews,
         })
         { CrashPoint = CrashPoint };
         Engine.ViewChanged += view => Views?.Invoke(view);

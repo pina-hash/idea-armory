@@ -902,6 +902,8 @@ internal sealed class VaultRuntime
                 Live = live,
                 // What SolidWorks does with vault files: opens (C5), saves, save down (B2).
                 SolidWorks = solidWorks,
+                // Each checked in part's 3D preview goes to the website beside its version (idea-app ledger 1003).
+                Previews = new StoredPreviewSource(new Armory.SolidWorks.PreviewMeshStore(files.Root, log: log is null ? null : log.Info)),
             });
             Took("engine and its records");
             log?.Info("runtime: started in " + string.Join(", ", timings));

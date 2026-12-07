@@ -105,6 +105,29 @@ public sealed class ServerCallsClientTests
     private const string NoteId = "0f000000-0000-0000-0000-0000000000aa";
     private static string Id(string id = NoteId) => "\"" + id + "\"";
 
+    // ---- armory_attach_preview (idea-app 0545) -----------------------------------------------
+
+    [Fact]
+    public async Task Attach_preview_sends_the_version_the_previews_hash_and_its_size_and_reads_attached()
+    {
+        var version = Guid.Parse("00000000-0000-0000-0000-0000000000f1");
+        var hash = new string('c', 64);
+        var recorded = new Recorded().Answer(ArmoryApi.AttachPreviewRpc, 200, """{"attached":true,"already":true}""");
+        var (api, _, _) = Client(recorded);
+        Assert.True(await api.AttachPreviewAsync(version, hash, 1277));
+        var sent = recorded.BodiesOf(ArmoryApi.AttachPreviewRpc).Single();
+        Assert.Equal(["p_bytes", "p_hash", "p_version"], sent.Select(p => p.Key).Order(StringComparer.Ordinal));
+        Assert.Equal((version.ToString(), hash, 1277L), (sent["p_version"]!.GetValue<string>(), sent["p_hash"]!.GetValue<string>(), sent["p_bytes"]!.GetValue<long>()));
+
+        // A refusal throws for the caller to drop; any other answer is not attached.
+        var refused = new Recorded().Refuse(ArmoryApi.AttachPreviewRpc, 403, "PT403", "not_author");
+        var (refusing, _, _) = Client(refused);
+        await Assert.ThrowsAnyAsync<Exception>(() => refusing.AttachPreviewAsync(version, hash, 1277));
+        var odd = new Recorded().Answer(ArmoryApi.AttachPreviewRpc, 200, "null");
+        var (oddApi, _, _) = Client(odd);
+        Assert.False(await oddApi.AttachPreviewAsync(version, hash, 1277));
+    }
+
     // ---- armory_break_locks (0234) -----------------------------------------------------------
 
     [Fact]
