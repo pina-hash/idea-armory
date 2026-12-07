@@ -311,12 +311,22 @@ internal sealed class Lab : IAsyncDisposable
     public string IdOf(string email) => Tile(email).Id;
     public string? InUse => Profiles.Profiles.SingleOrDefault(p => p.Current)?.Email;
 
+    // The one-time offer to protect a name with a PIN (OwnPin.Offer) shows right after a pick on a
+    // computer without PINs. Every test that is not about it answers Not now, as a student who
+    // only wants their files would; a test about it sets KeepOffers.
+    public bool KeepOffers { get; set; }
+
+    private void NotNow()
+    {
+        if (!KeepOffers && Host.View.Profiles is { Showing: true, Step.Kind: PickerSteps.OfferPin }) Host.CancelPicker();
+    }
+
     // Armory runs for this student, in this folder, and has read the team's files once.
     public async Task UntilRunningAsync(string email, string folder)
     {
         try
         {
-            await Until(() => !Profiles.Showing && InUse == email && Host.VaultFolder == folder && Host.Sessions.Current?.Email == email, $"{email} in use in {folder}");
+            await Until(() => { NotNow(); return !Profiles.Showing && InUse == email && Host.VaultFolder == folder && Host.Sessions.Current?.Email == email; }, $"{email} in use in {folder}");
             await Until(() => Host.View.Connection == Connections.SignedIn && Host.View.Account?.Email == email, $"{email}'s engine signed in");
         }
         catch (Xunit.Sdk.XunitException error)
@@ -350,7 +360,7 @@ internal sealed class Lab : IAsyncDisposable
         Assert.True((await Host.AddProfileAsync()).Ok);
         if (pin is null)
         {
-            await Until(() => InUse == email && !Profiles.Showing, email + " added and in use");
+            await Until(() => { NotNow(); return InUse == email && !Profiles.Showing; }, email + " added and in use");
             return IdOf(email);
         }
         await Until(() => Step.Kind == PickerSteps.NewPin, email + "'s new PIN step");

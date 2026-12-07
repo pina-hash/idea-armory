@@ -4545,9 +4545,12 @@ body[data-screen='picker'] .screen-root {
 }
 .picker-tiles {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+	/* Tiles of one size, centered: a lone Add a student (nobody yet) or a last tile on a row
+	   of its own sits under the middle, never stranded at the left (first-run-2026-12). */
+	grid-template-columns: repeat(auto-fit, minmax(9.25rem, 10rem));
+	justify-content: center;
 	gap: var(--space-4);
-	width: min(100%, 48rem);
+	width: min(100%, 61rem);
 	margin: var(--space-2) 0 0;
 	padding: 3px;
 	list-style: none;
@@ -4631,6 +4634,13 @@ body[data-screen='picker'] .screen-root {
 	text-wrap: pretty;
 	overflow-wrap: anywhere;
 }
+/* A name its owner protected with a PIN: a small key before "Needs a PIN". */
+.tile-line > .tile-key {
+	width: 14px;
+	height: 14px;
+	margin-right: 0.3rem;
+	vertical-align: -2px;
+}
 /* The student a step is for: their picture, name and address in one line. */
 .picker-who {
 	display: inline-flex;
@@ -4712,6 +4722,11 @@ body[data-screen='picker'] .screen-root {
 }
 .setting .setting-line .switch {
 	justify-self: auto;
+}
+.setting-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-3);
 }
 .shared-now {
 	margin: var(--space-1) 0;
