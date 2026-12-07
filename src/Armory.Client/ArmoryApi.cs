@@ -95,6 +95,15 @@ public sealed partial class ArmoryApi(PostgrestClient rest)
         => GuidOf(await rest.CallAsync("armory_save_side_version", Args(("p_file", file), ("p_parent", parent), ("p_key", key), ("p_hash", hash), ("p_bytes", bytes), ("p_reason", reason), ("p_device", device), ("p_operation", operation)), ct));
     public async Task<CommitResult> CommitVersionAsync(Guid file, Guid? parent, string key, string hash, long bytes, Guid device, Guid operation, CancellationToken ct = default)
         => CommitOf(await rest.CallAsync("armory_commit_version", Args(("p_file", file), ("p_parent", parent), ("p_key", key), ("p_hash", hash), ("p_bytes", bytes), ("p_device", device), ("p_operation", operation)), ct));
+    // A version's 3D preview (idea-app 0548, armory_attach_preview): the .armesh bytes already in
+    // storage under meshHash (lower-case SHA-256 of the blob), shown on the website's project
+    // files page. True when the version has this preview now (attached, or already had it).
+    public const string AttachPreviewRpc = "armory_attach_preview";
+    public async Task<bool> AttachPreviewAsync(Guid version, string meshHash, long bytes, CancellationToken ct = default)
+    {
+        var row = await rest.CallAsync(AttachPreviewRpc, Args(("p_version", version), ("p_hash", meshHash), ("p_bytes", bytes)), ct);
+        return row is JsonObject o && o["attached"] is JsonValue v && v.TryGetValue<bool>(out var attached) && attached;
+    }
     // savedRelease null means the release could not be read ("release not checked").
     public async Task<CommitResult> CommitVersionWithReleaseAsync(Guid file, Guid? parent, string key, string hash, long bytes, Guid device, Guid operation, int? savedRelease, CancellationToken ct = default)
         => CommitOf(await rest.CallAsync("armory_commit_version_with_release", Args(("p_file", file), ("p_parent", parent), ("p_key", key), ("p_hash", hash), ("p_bytes", bytes), ("p_device", device), ("p_operation", operation), ("p_saved_release", (short?)savedRelease)), ct));

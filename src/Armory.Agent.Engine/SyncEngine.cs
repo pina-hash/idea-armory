@@ -102,6 +102,9 @@ public sealed class EngineDependencies
     // SolidWorks has open, its saves and their stamps, and the commands back (make writable after
     // a check out, save down). Null: SolidWorks is seen only through its "~$" markers.
     public ISolidWorksLink? SolidWorks { get; init; }
+    // Each checked in part's 3D preview, sent beside its version for the website (PreviewSender.cs,
+    // idea-app ledger 1003). Null: none are sent.
+    public IPreviewMeshSource? Previews { get; init; }
 }
 
 public sealed record SyncReport(bool SignedIn, bool Online, int Uploaded, int Downloaded, int SideVersions, int Refused, IReadOnlyList<string> Problems);
@@ -121,6 +124,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private readonly SaveRecorder recorder;
     private readonly EngineThread engineThread;
     private readonly ActivityTracker activity;
+    private readonly PreviewSender? previewSender;
     private readonly SemaphoreSlim passGate = new(1, 1);
     private readonly SemaphoreSlim wake = new(0, int.MaxValue);
     private readonly CancellationTokenSource stopping = new();
@@ -181,6 +185,11 @@ public sealed partial class SyncEngine : IAsyncDisposable
         settings = new SettingsView(options.VaultRoot, true, "system");
         activity = new ActivityTracker(dependencies.Clock);
         flight = dependencies.Recorder;
+        if (dependencies.Previews is { } previews)
+            previewSender = new PreviewSender(previews,
+                (project, hash, blob, ct) => dependencies.Blobs.UploadAsync(project, hash, blob.LongLength, () => new MemoryStream(blob, writable: false), ct),
+                (version, hash, bytes, ct) => dependencies.Api.AttachPreviewAsync(version, hash, bytes, ct),
+                dependencies.Clock, dependencies.Log);
         engineThread = new EngineThread(error =>
         {
             flight?.Exception("engine thread", error, fatal: true);
@@ -791,6 +800,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
         ReopenClosed();
         // Every notice of this pass is known now, so dismissed items that are gone are forgotten.
         if (online == true) PruneDismissed();
+        // Checked in parts' 3D previews go to the website, best effort (PreviewSender.cs).
+        if (online == true && previewSender is { Waiting: > 0 }) await SendPreviewsAsync(ct);
         Phase("finish");
         return Report(true);
     }
