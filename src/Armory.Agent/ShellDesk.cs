@@ -35,6 +35,8 @@ internal interface IShellSurface
     void OpenWindow();
     // The window on a file's detail, or Team files at a folder; "" is Home.
     void Reveal(string vaultPath);
+    // The window on a project's top folder, by the project's id (the website's project link, 0.6.7).
+    void RevealProject(string projectId);
     // A confirmation in front of everything; true for its OK button.
     Task<bool> ConfirmAsync(ShellQuestion question);
     // The action's one sentence: in the window's foot line when it shows, else as a notification.
@@ -245,6 +247,11 @@ internal sealed class ShellDesk(Action<string> log, TimeProvider? timeProvider =
             await OpenFromWebsiteAsync(fileId, checkOut, h, s).ConfigureAwait(false);
             return;
         }
+        if (ProtocolLink.TryParseProject(text, out var projectId))
+        {
+            ShowProjectFromWebsite(projectId, h, s);
+            return;
+        }
         if (!ProtocolLink.TryParse(text, out var link))
         {
             log("shell: a link that isn't one of Armory's opens the window");
@@ -342,6 +349,31 @@ internal sealed class ShellDesk(Action<string> log, TimeProvider? timeProvider =
         s.Answer(result);
     }
 
+    // Open in Armory on a project's page on ideabosco.com (0.6.7): the window on that project's
+    // top folder. It only shows; nothing downloads, checks out or opens because of it. The
+    // project must be one this computer's Armory syncs for whoever is signed in.
+    private void ShowProjectFromWebsite(Guid projectId, IShellHost h, IShellSurface s)
+    {
+        var view = h.View;
+        if (view.Connection is not (Connections.SignedIn or Connections.VaultOwnedByOther))
+        {
+            log("shell: a project from the website before signing in");
+            s.OpenWindow();
+            s.Answer(new ActionResult(false, ShellWords.ConnectFirst));
+            return;
+        }
+        var project = view.Projects.FirstOrDefault(p => Guid.TryParse(p.Id, out var id) && id == projectId);
+        if (project is null)
+        {
+            log("shell: a project from the website that this Armory doesn't sync");
+            s.OpenWindow();
+            s.Answer(new ActionResult(false, ShellWords.ProjectNotHere));
+            return;
+        }
+        log("shell: a project from the website");
+        s.RevealProject(project.Id);
+    }
+
     private async Task<bool> AskAsync(IShellSurface s, ShellQuestion question)
     {
         await asking.WaitAsync().ConfigureAwait(false);
@@ -380,6 +412,8 @@ internal static class ShellWords
     internal const string NotInVault = "That isn't in the Armory folder.";
     // The website's Open (0.4.2): a file of a project this computer's Armory doesn't have.
     internal const string NotHereFromWebsite = "That file isn't in this computer's Armory folder. Check that you're signed in to Armory as yourself, in a project that has it.";
+    // The website's project link (0.6.7): a project this computer's Armory doesn't sync.
+    internal const string ProjectNotHere = "That project isn't in this computer's Armory. Check that you're signed in to Armory as yourself, and that you're on the project. A project you just joined shows up in a minute.";
     // Check out and open from the website on a file somebody else has (0.5.7).
     internal static string OpenedReadOnly(string name, string? holder) => holder is null
         ? $"{name} is checked out on your other computer, so it opened read-only here. Check it in there first."

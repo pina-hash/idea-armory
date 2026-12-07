@@ -18,6 +18,9 @@ namespace Armory.Agent;
 //   profiles\<id>\secrets\            the profile's own protected secrets (DPAPI on Windows):
 //       armory-session.secret         their sign-in, the same format and name as secrets\'s
 //       armory-pin.secret             their PIN's hash, wrong tries and wait (PinRecord)
+//       armory-pin-lock.secret        present while they locked their own name (OwnPin)
+//       armory-session-locked.secret  their sign-in while their name is locked, under a name
+//                                     an older Armory never reads (OwnPin, "Going back")
 //
 // <id> is 32 random hex digits, never made from the address.
 
@@ -31,7 +34,10 @@ internal sealed record WaitingRecord(string Folder, int CheckedOut, int Unsent, 
 }
 
 // One student. Folder: the computer's shared folder, or a folder of their own beside it.
-internal sealed record ProfileRecord(string Id, string Email, string Name, DateTimeOffset AddedAt, DateTimeOffset? LastUsedAt, string Folder, WaitingRecord? Waiting);
+// PinOffered: when the picker offered to lock their name with a PIN (once, OwnPin.Offer); an older
+// Armory ignores it and drops it when it saves the index, so the offer may show once more after it.
+internal sealed record ProfileRecord(string Id, string Email, string Name, DateTimeOffset AddedAt, DateTimeOffset? LastUsedAt, string Folder, WaitingRecord? Waiting,
+    DateTimeOffset? PinOffered = null);
 
 // The index. Current: the student Armory works for (null: nobody yet). PinsRequired: "Ask for a
 // PIN when switching students", with who changed it and when. Migrating: "on" or "off" while
@@ -134,7 +140,29 @@ internal sealed class ProfileStore
 
     internal string FolderOf(string id) => Path.Combine(Folder, CheckedId(id));
     internal string SecretsFolderOf(string id) => Path.Combine(FolderOf(id), "secrets");
-    internal ISecretStore SecretsOf(string id) => secretsIn(SecretsFolderOf(id));
+    internal ISecretStore SecretsOf(string id) => new LockableSecrets(secretsIn(SecretsFolderOf(id)));
+
+    // A student's own lock (OwnPin): present while they locked their name with a PIN.
+    internal bool IsLocked(string id) => secretsIn(SecretsFolderOf(id)).Read(OwnPin.LockSecret) is not null;
+
+    // Locks: the mark first, then the sign-in moves under the locked name (LockableSecrets does it
+    // on its next read, so a crash between the two is finished then).
+    internal void Lock(string id, DateTimeOffset at)
+    {
+        var secrets = SecretsOf(id);
+        secrets.Write(OwnPin.LockSecret, JsonSerializer.SerializeToUtf8Bytes(new { version = 1, at }, Options));
+        secrets.Read(OwnPin.PlainSession);
+    }
+
+    // Takes the lock off: the mark goes, the sign-in moves back to the name every Armory reads, and
+    // the PIN goes too unless the computer still asks everyone for one.
+    internal void Unlock(string id, bool keepPin)
+    {
+        var secrets = SecretsOf(id);
+        secrets.Delete(OwnPin.LockSecret);
+        secrets.Read(OwnPin.PlainSession);
+        if (!keepPin) secrets.Delete(PinSecret);
+    }
     internal static string SecretFile(string folder, string name) => Path.Combine(folder, name + SecretExtension);
 
     internal PinRecord? ReadPin(string id)
@@ -177,6 +205,67 @@ internal sealed class ProfileStore
     internal static string NewId() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
     internal static bool IsId(string? text) => text is { Length: 32 } && text.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     private static string CheckedId(string id) => IsId(id) ? id : throw new ArgumentException("Not a profile id.", nameof(id));
+}
+
+// A profile's secrets with its sign-in kept by the own-lock rule (OwnPin.Move): while the lock's
+// mark is there the sign-in lives under OwnPin.LockedSession, which no Armory before the lock reads,
+// so an older Armory asks for that student's own Google sign-in before anyone can use the name. It
+// holds no state of its own: every read of the sign-in looks at the mark and moves what it must
+// first (read back before the old copy goes), so a lock, an unlock, an older Armory's new sign-in
+// or a crash between two steps all settle on the next read.
+internal sealed class LockableSecrets(ISecretStore inner) : ISecretStore
+{
+    private static readonly object Gate = new();
+
+    public byte[]? Read(string name)
+    {
+        if (name != OwnPin.PlainSession) return inner.Read(name);
+        lock (Gate) return inner.Read(Settle());
+    }
+
+    public void Write(string name, byte[] value)
+    {
+        if (name != OwnPin.PlainSession) { inner.Write(name, value); return; }
+        lock (Gate)
+        {
+            var target = OwnPin.SessionName(Locked);
+            inner.Write(target, value);
+            // A copy under the other name would be an older refresh token: it goes.
+            inner.Delete(OwnPin.SessionName(target != OwnPin.LockedSession));
+        }
+    }
+
+    public void Delete(string name)
+    {
+        if (name != OwnPin.PlainSession) { inner.Delete(name); return; }
+        lock (Gate)
+        {
+            inner.Delete(OwnPin.PlainSession);
+            inner.Delete(OwnPin.LockedSession);
+        }
+    }
+
+    private bool Locked => inner.Read(OwnPin.LockSecret) is not null;
+
+    // Moves the sign-in where the lock says, and names where to read it.
+    private string Settle()
+    {
+        var locked = Locked;
+        var plain = inner.Read(OwnPin.PlainSession);
+        var hidden = inner.Read(OwnPin.LockedSession);
+        switch (OwnPin.Move(locked, plain is not null, hidden is not null))
+        {
+            case OwnLockMove.PlainToLocked:
+                inner.Write(OwnPin.LockedSession, plain!);
+                if (inner.Read(OwnPin.LockedSession) is { } back && back.AsSpan().SequenceEqual(plain)) inner.Delete(OwnPin.PlainSession);
+                break;
+            case OwnLockMove.LockedToPlain:
+                inner.Write(OwnPin.PlainSession, hidden!);
+                if (inner.Read(OwnPin.PlainSession) is { } again && again.AsSpan().SequenceEqual(hidden)) inner.Delete(OwnPin.LockedSession);
+                break;
+        }
+        return OwnPin.SessionName(locked);
+    }
 }
 
 // The host's three HTTP clients, shared by every profile (cheap to share: they hold no sign-in).

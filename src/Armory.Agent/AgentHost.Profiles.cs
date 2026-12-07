@@ -31,10 +31,14 @@ internal sealed partial class AgentHost
 
     private enum SignInPurpose { None, Expired, Forgot, NoPin }
 
+    // A student's own PIN (OwnPin): what the PIN steps are for when the student in use locks their
+    // own name, takes the lock off or changes their PIN, or the one-time offer after a pick.
+    private enum OwnIntent { None, Offer, Lock, Unlock, Change }
+
     // Where the picker is. Showing false: the window shows Home (or Connect) for the student in use.
     private sealed record Picker(bool Showing, string Kind, string? ProfileId = null, string? Message = null, int? TriesLeft = null,
         DateTimeOffset? WaitUntil = null, string? OwnFolder = null, string? OwnerName = null, string? OwnerWaiting = null, string? FromName = null,
-        string? ConnectPhase = null, SignInPurpose Purpose = SignInPurpose.None);
+        string? ConnectPhase = null, SignInPurpose Purpose = SignInPurpose.None, OwnIntent Own = OwnIntent.None);
 
     // A student who signed in to be added, kept only once they chose their PIN (or at once with
     // PINs off): until then Cancel leaves nothing behind.
@@ -45,6 +49,7 @@ internal sealed partial class AgentHost
     private readonly object profileGate = new();
     private readonly Dictionary<string, ProfileClients> byProfile = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> hasPin = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> locked = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim pinGate = new(1, 1);
     // Hidden at a start: Armory runs as the student in use in the background, and the picker shows
     // when the window opens (MainWindow.Open), or at once while nobody is in use.
@@ -128,7 +133,11 @@ internal sealed partial class AgentHost
         lock (profileGate) return profiles.TooNew ? null : index.Find(index.Current)?.Folder;
     }
 
-    private string NoRuntimeLine() => profiles is not null && RuntimeFolder(Settings) is null ? "Pick who is using Armory." : "Armory is starting.";
+    private string NoRuntimeLine()
+    {
+        if (profiles is not null && RuntimeFolder(Settings) is null) return "Pick who is using Armory.";
+        return Volatile.Read(ref startingFor) is { } name ? $"Getting Armory ready for {FirstOf(name)}." : "Armory is starting.";
+    }
 
     // Team status: only the student in use beats, with their own device.
     private void StartBeating()
@@ -188,6 +197,23 @@ internal sealed partial class AgentHost
         var has = profiles!.ReadPin(id) is not null;
         lock (profileGate) hasPin[id] = has;
         return has;
+    }
+
+    // The student locked their own name with a PIN (OwnPin).
+    private bool Locked(string id)
+    {
+        lock (profileGate) if (locked.TryGetValue(id, out var known)) return known;
+        var isLocked = profiles!.IsLocked(id);
+        lock (profileGate) locked[id] = isLocked;
+        return isLocked;
+    }
+
+    // Picking this name asks for a PIN: the computer asks everyone, or the student locked it.
+    private bool AsksForPin(string id)
+    {
+        bool required;
+        lock (profileGate) required = index.PinsRequired;
+        return OwnPin.AsksForPin(required, Locked(id));
     }
 
     private DateTimeOffset Now => parts.Clock.GetUtcNow();
@@ -260,7 +286,7 @@ internal sealed partial class AgentHost
             var waiting = r.Id != ix.Current && r.Waiting is { Total: > 0 } w ? w.Words : null;
             return new ProfileView(r.Id, name, r.Email, initials, hue, r.Id == ix.Current, Iso(r.LastUsedAt), r.Waiting is { Total: > 0 } at ? at.Folder : r.Folder,
                 !Rules.SameFolder(r.Waiting is { Total: > 0 } it ? it.Folder : r.Folder, shared), waiting, ClientsOf(r.Id).Sessions.Current is null, HasPin(r.Id),
-                Rules.CanRemove(r.Id == ix.Current, mentor, ix.PinsRequired));
+                OwnPin.CanRemove(r.Id == ix.Current, mentor, ix.PinsRequired, Locked(r.Id)), Locked(r.Id));
         }).ToList();
         return new ProfilesView(showing, current?.Id, shared, ix.PinsRequired, Rules.CanChangePins(mentor), PinsNote(ix),
             Rules.CanTurnOff(ix.Profiles.Count, mentor, ix.PinsRequired), null, rows, StepView(showing ? p : new Picker(false, PickerSteps.Choose), tooNew));
@@ -268,7 +294,7 @@ internal sealed partial class AgentHost
 
     private PickerStepView StepView(Picker p, bool tooNew)
     {
-        if (tooNew) return new PickerStepView(PickerSteps.TooNew, null, TooNewWords, null, null, null, null, null, null, null);
+        if (tooNew) return new PickerStepView(PickerSteps.TooNew, null, TooNewWords, null, null, null, null, null, null, null, null);
         var now = Now;
         int? wait = p.WaitUntil is { } until && until > now ? (int)Math.Ceiling((until - now).TotalSeconds) : null;
         var message = p.Message;
@@ -280,8 +306,13 @@ internal sealed partial class AgentHost
                 _ => "Your sign-in on this computer ended. Sign in with your school Google account once more.",
             };
         return new PickerStepView(p.Kind, p.ProfileId, message, p.Kind == PickerSteps.Pin ? p.TriesLeft : null, p.Kind == PickerSteps.Pin ? wait : null,
-            p.OwnFolder, p.OwnerName, p.OwnerWaiting, p.FromName, p.ConnectPhase);
+            p.OwnFolder, p.OwnerName, p.OwnerWaiting, p.FromName, p.ConnectPhase, OwnWord(p.Own));
     }
+
+    private static string? OwnWord(OwnIntent own) => own switch
+    {
+        OwnIntent.Offer => PickerOwn.Offer, OwnIntent.Lock => PickerOwn.Lock, OwnIntent.Unlock => PickerOwn.Unlock, OwnIntent.Change => PickerOwn.Change, _ => null,
+    };
 
     // "Turned off by Mr. Pina on Oct 9."
     private static string? PinsNote(ProfileIndex ix)
@@ -360,11 +391,9 @@ internal sealed partial class AgentHost
             SetPicker(new Picker(true, PickerSteps.SignInAgain, profileId, Purpose: SignInPurpose.Expired));
             return new(true, "");
         }
-        bool pins;
-        lock (profileGate) pins = index.PinsRequired;
-        if (pins)
+        if (AsksForPin(profileId))
         {
-            // With PINs on, a student with no PIN yet signs in once first: otherwise the first
+            // With PINs on (or the name locked), a student with no PIN yet signs in once first: otherwise the first
             // classmate to click their name would choose their PIN.
             if (profiles.ReadPin(profileId) is not { } pin)
             {
@@ -401,6 +430,12 @@ internal sealed partial class AgentHost
         if (check == PinCheck.Right)
         {
             log.Info("picker: the right PIN for " + target.Email);
+            if (p.Own == OwnIntent.Unlock) return UnlockNow(target);
+            if (p.Own == OwnIntent.Change)
+            {
+                SetPicker(new Picker(true, PickerSteps.NewPin, profileId, Own: OwnIntent.Change));
+                return new(true, "");
+            }
             return await SwitchToAsync(target);
         }
         var left = Rules.PinTriesLeft(next.WrongTries);
@@ -408,7 +443,7 @@ internal sealed partial class AgentHost
             : left == 1 ? "That PIN isn't right. 1 more try, then a short wait."
             : $"That PIN isn't right. {left} more tries, then a short wait.";
         if (check == PinCheck.Wrong) log.Info($"picker: a wrong PIN for {target.Email} ({next.WrongTries} in a row)");
-        SetPicker(new Picker(true, PickerSteps.Pin, profileId, message, left, next.WaitUntil > Now ? next.WaitUntil : null));
+        SetPicker(new Picker(true, PickerSteps.Pin, profileId, message, left, next.WaitUntil > Now ? next.WaitUntil : null, Own: p.Own));
         return new(false, "");
     }
 
@@ -429,6 +464,18 @@ internal sealed partial class AgentHost
             return new(false, "");
         }
         var record = await Task.Run(() => PinHash.Create(pin, parts.PinIterations));
+        if (p.Own is OwnIntent.Lock or OwnIntent.Change)
+        {
+            // The student in use locks their own name, or changes the PIN that locks it.
+            if (Find(profileId) is not { } own || clients.ProfileId != profileId) return new(false, "Pick your name first.");
+            profiles.WritePin(profileId, record);
+            if (p.Own == OwnIntent.Lock) profiles.Lock(profileId, Now);
+            var nowLocked = profiles.IsLocked(profileId);
+            lock (profileGate) { hasPin[profileId] = true; locked[profileId] = nowLocked; picker = new Picker(false, PickerSteps.Choose); }
+            log.Info("profiles: " + own.Email + (p.Own == OwnIntent.Lock ? " locked their name with a PIN" : " changed their PIN"));
+            RaiseView();
+            return new(true, p.Own == OwnIntent.Lock ? LockedWords : "Your new PIN is set.");
+        }
         PendingAdd? adding;
         lock (profileGate) adding = pendingAdd?.Id == profileId ? pendingAdd : null;
         ProfileRecord target;
@@ -518,7 +565,7 @@ internal sealed partial class AgentHost
                 Renew(existing, session);
                 made.Sessions.SignOut();
                 profiles!.Forget(id);
-                if (pins) SetPicker(new Picker(true, PickerSteps.NewPin, existing.Id));
+                if (pins || Locked(existing.Id)) SetPicker(new Picker(true, PickerSteps.NewPin, existing.Id));
                 else await SwitchToAsync(existing);
                 return;
             }
@@ -639,8 +686,7 @@ internal sealed partial class AgentHost
             // The browser sign-in is the proof: the wrong tries are forgotten.
             if (profiles!.ReadPin(record.Id) is { } pin && (pin.WrongTries > 0 || pin.WaitUntil is not null))
                 profiles.WritePin(record.Id, pin with { WrongTries = 0, WaitUntil = null });
-            bool pins;
-            lock (profileGate) pins = index.PinsRequired;
+            var pins = AsksForPin(record.Id);
             if (pins && (purpose is SignInPurpose.Forgot or SignInPurpose.NoPin || !HasPin(record.Id))) SetPicker(new Picker(true, PickerSteps.NewPin, record.Id));
             else await SwitchToAsync(record);
         }
@@ -671,7 +717,10 @@ internal sealed partial class AgentHost
             signingIn = null;
             dropped = pendingAdd;
             pendingAdd = null;
-            picker = new Picker(true, PickerSteps.Choose);
+            // Back from a step the student in use opened for their own PIN (or Not now on the
+            // offer): back to their own window, not to the tiles.
+            var own = picker.Own != OwnIntent.None && picker.ProfileId is { } who && who == index.Current;
+            picker = new Picker(!own, PickerSteps.Choose);
         }
         try { cancel?.Cancel(); }
         catch (ObjectDisposedException) { }
@@ -688,10 +737,23 @@ internal sealed partial class AgentHost
 
     // ---- Switching (decision F8) -------------------------------------------------------------
 
+    // 0.6.7 (field incident on 0.6.5: a pick on a shared lab computer answered after 12.2 seconds,
+    // 6.3 of them the next person's first look over 1,688 files): the pick answers as soon as the
+    // switch is decided, the last person's engine has stopped for good (F8) after its last pass
+    // (G6), and the next person is the one in use. Their runtime is made and started after the
+    // answer, still under the lifecycle gate, so nothing else starts or stops a runtime meanwhile;
+    // the window says "Getting Armory ready for Alex." until their engine's own lines take over.
     private async Task<ActionResult> SwitchToAsync(ProfileRecord target)
     {
         await lifecycle.WaitAsync();
-        try { return await SwitchLockedAsync(target); }
+        Task? rest = null;
+        try
+        {
+            var result = await SwitchLockedAsync(target, later: true);
+            rest = Interlocked.Exchange(ref startLater, null);
+            if (result.Ok) OfferOwnPin(target.Id);
+            return result;
+        }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             log.Error("profiles: the switch to " + target.Email + " failed", error);
@@ -700,6 +762,40 @@ internal sealed partial class AgentHost
         }
         finally
         {
+            if (rest is null)
+            {
+                lifecycle.Release();
+                RaiseView();
+            }
+            else
+            {
+                RaiseView();
+                Volatile.Write(ref switchSettled, FinishSwitchAsync(target, rest));
+            }
+        }
+    }
+
+    // The next person's runtime, made and started after the pick answered (MoveLockedAsync).
+    private Task? startLater;
+    private Task switchSettled = Task.CompletedTask;
+    // Who Armory is getting ready for while their runtime starts after a pick (the window's line).
+    private string? startingFor;
+
+    // Done once the last switch has started the next person's runtime (tests, and anything that
+    // must see it running).
+    internal Task SwitchSettled => Volatile.Read(ref switchSettled);
+
+    private async Task FinishSwitchAsync(ProfileRecord target, Task rest)
+    {
+        try { await rest; }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            log.Error("profiles: Armory could not start for " + target.Email, error);
+            runtimeProblem ??= "Armory couldn't start for you. Try again in a moment.";
+        }
+        finally
+        {
+            Volatile.Write(ref startingFor, null);
             lifecycle.Release();
             RaiseView();
         }
@@ -709,7 +805,8 @@ internal sealed partial class AgentHost
     // Armory folder. Nothing is asked and nothing waits for anyone: the next person's engine hands
     // the folder over by itself on its first pass, and what the last person left waiting is held
     // for them there, read-only for the next one (SyncEngine.People.cs).
-    private async Task<ActionResult> SwitchLockedAsync(ProfileRecord target)
+    // later: the next person's runtime starts after the answer (startLater), not before it.
+    private async Task<ActionResult> SwitchLockedAsync(ProfileRecord target, bool later = false)
     {
         var shared = Settings.VaultRoot;
         var running = Volatile.Read(ref runtime);
@@ -728,7 +825,7 @@ internal sealed partial class AgentHost
         RaiseView();
         // The last person's own engine sends what it can first, under their own sign-in.
         if (running is not null && from is not null && from.Id != target.Id) await FlushLockedAsync(from, running);
-        return await MoveLockedAsync(from, target, shared);
+        return await MoveLockedAsync(from, target, shared, later);
     }
 
     // One pass of the last person's engine before it stops, at most FlushPatience long: their saves
@@ -757,16 +854,36 @@ internal sealed partial class AgentHost
 
     // The last person stops (their engine for good, their heartbeat with a goodbye), what they leave
     // waiting is kept for their face on the picker, and the next person starts in the folder.
-    private async Task<ActionResult> MoveLockedAsync(ProfileRecord? from, ProfileRecord target, string folder)
+    private async Task<ActionResult> MoveLockedAsync(ProfileRecord? from, ProfileRecord target, string folder, bool later = false)
     {
         var running = Volatile.Read(ref runtime);
         if (running is not null && !await StopCurrentLockedAsync(from, running, folder)) return Parked(from);
+        // The last person's engine has stopped for good: the next person is the one in use now.
         Picked(target, folder);
         clients = ClientsOf(target.Id);
-        var started = await StartRuntimeAsync(folder);
+        // Their heartbeat and their notes go under their own account from this moment, before
+        // their runtime is up: a note written right after the pick is never sent as the last person.
         StartBeating();
         Telemetry.UseAccount(Api, Feedback, () => Sessions.Current?.Email);
         lock (profileGate) picker = new Picker(false, PickerSteps.Choose);
+        if (!later) return await StartForAsync(target, folder);
+        Volatile.Write(ref startingFor, NameOf(target));
+        runtimeProblem = null;
+        log.Info($"profiles: {target.Email} in use; Armory starts for them in {folder}");
+        startLater = StartLaterAsync(target, folder);
+        return new(true, "");
+    }
+
+    private async Task StartLaterAsync(ProfileRecord target, string folder)
+    {
+        // The pick answers first.
+        await Task.Yield();
+        await StartForAsync(target, folder);
+    }
+
+    private async Task<ActionResult> StartForAsync(ProfileRecord target, string folder)
+    {
+        var started = await StartRuntimeAsync(folder);
         log.Info($"profiles: {target.Email} in use, in {folder}");
         _ = LearnMentorAsync();
         return started ? new(true, "") : new(false, runtimeProblem ?? "Armory couldn't start for you. Try again in a moment.");
@@ -850,6 +967,7 @@ internal sealed partial class AgentHost
                 index = ix;
                 byProfile.Clear();
                 hasPin.Clear();
+                locked.Clear();
                 picker = new Picker(true, PickerSteps.Switching);
             }
             if (signedIn is not null && first is not null)
@@ -870,6 +988,96 @@ internal sealed partial class AgentHost
         }
     }
 
+    // ---- A student's own PIN (OwnPin, PROFILES.md G11 to G14) --------------------------------
+
+    internal const string LockedWords = "Your name now needs your PIN. Type it each time you pick your name.";
+
+    // Right after a pick: the picker offers, once, to lock the name (OwnPin.Offer). The switch has
+    // already happened; Not now only closes the offer.
+    private void OfferOwnPin(string id)
+    {
+        if (profiles is null || Find(id) is not { } who) return;
+        int people;
+        bool required;
+        string? current;
+        lock (profileGate) { people = index.Profiles.Count; required = index.PinsRequired; current = index.Current; }
+        if (current != id || !OwnPin.Offer(people, required, Locked(id), who.PinOffered is not null)) return;
+        var now = Now;
+        SaveIndex(ix => ix.Find(id) is { } r ? ix.With(r with { PinOffered = now }) : ix);
+        SetPicker(new Picker(true, PickerSteps.OfferPin, id, Own: OwnIntent.Offer));
+        log.Info("picker: offered " + who.Email + " a PIN for their name");
+    }
+
+    // Settings' "Lock my name with a PIN" and Change my PIN, and the offer's Lock my name: only for
+    // the student in use, and only on a shared computer. step: lock, unlock or change.
+    internal Task<ActionResult> OwnPinAsync(string step) => Task.FromResult(OwnPinNow(step));
+
+    private ActionResult OwnPinNow(string step)
+    {
+        if (profiles is null) return new(false, NotShared);
+        if (profiles.TooNew) return new(false, TooNewWords);
+        var p = CurrentPicker;
+        if (p.Kind == PickerSteps.Switching) return new(false, SwitchingWords);
+        string? id;
+        bool required;
+        lock (profileGate) { id = index.Current; required = index.PinsRequired; }
+        if (id is null || Find(id) is not { } me || clients.ProfileId != id) return new(false, "Pick your name first.");
+        // Only the person in use, from their own window or their own offer: never from the tiles,
+        // where a classmate could reach it for someone else's name.
+        if (p.Showing && !(p.Own == OwnIntent.Offer && p.ProfileId == id)) return new(false, "Pick your name first.");
+        var isLocked = Locked(id);
+        var has = HasPin(id);
+        switch (step)
+        {
+            case PickerOwn.Lock:
+                switch (OwnPin.Start(required, isLocked, has))
+                {
+                    case OwnLockStart.AlreadyLocked:
+                        if (p.Showing) SetPicker(new Picker(false, PickerSteps.Choose));
+                        return new(true, LockedWords);
+                    case OwnLockStart.KeepThePinYouHave:
+                        profiles.Lock(id, Now);
+                        lock (profileGate) { locked[id] = true; picker = new Picker(false, PickerSteps.Choose); }
+                        log.Info("profiles: " + me.Email + " locked their name with the PIN they have");
+                        RaiseView();
+                        return new(true, LockedWords);
+                    default:
+                        SetPicker(new Picker(true, PickerSteps.NewPin, id, Own: OwnIntent.Lock));
+                        return new(true, "");
+                }
+            case PickerOwn.Unlock:
+                if (!isLocked) return new(true, "");
+                return OwnPin.NeedsCurrentPin(required, isLocked, has) ? AskCurrentPin(id, OwnIntent.Unlock) : UnlockNow(me);
+            case PickerOwn.Change:
+                if (OwnPin.NeedsCurrentPin(required, isLocked, has)) return AskCurrentPin(id, OwnIntent.Change);
+                SetPicker(new Picker(true, PickerSteps.NewPin, id, Own: isLocked ? OwnIntent.Change : OwnIntent.Lock));
+                return new(true, "");
+        }
+        return new(false, "");
+    }
+
+    // The PIN step, before the lock comes off or the PIN changes, with the same waits as ever.
+    private ActionResult AskCurrentPin(string id, OwnIntent own)
+    {
+        var pin = profiles!.ReadPin(id);
+        var now = Now;
+        var until = pin?.WaitUntil is { } u && u > now ? u : (DateTimeOffset?)null;
+        SetPicker(new Picker(true, PickerSteps.Pin, id, until is { } w ? WaitWords(w - now) : null, Rules.PinTriesLeft(pin?.WrongTries ?? 0), until, Own: own));
+        return new(true, "");
+    }
+
+    private ActionResult UnlockNow(ProfileRecord me)
+    {
+        bool required;
+        lock (profileGate) required = index.PinsRequired;
+        var keep = OwnPin.UnlockKeepsPin(required);
+        profiles!.Unlock(me.Id, keep);
+        lock (profileGate) { locked[me.Id] = false; if (!keep) hasPin[me.Id] = false; picker = new Picker(false, PickerSteps.Choose); }
+        log.Info("profiles: " + me.Email + " took the lock off their name" + (keep ? "; the computer still asks for PINs" : ""));
+        RaiseView();
+        return new(true, keep ? "Your name no longer needs your own PIN. This computer still asks everyone for one." : "Your PIN is off. Anyone can pick your name again.");
+    }
+
     // ---- Remove, PINs, shared mode on and off ------------------------------------------------
 
     // Forgets a student's sign-in and PIN on this computer (best-effort server sign-out); never a
@@ -880,8 +1088,10 @@ internal sealed partial class AgentHost
         if (Find(profileId) is not { } record) return new(false, "That student isn't on this computer any more.");
         bool self, pins;
         lock (profileGate) { self = index.Current == profileId; pins = index.PinsRequired; }
-        var mentor = !self && pins && await MentorInUseAsync();
-        if (!Rules.CanRemove(self, mentor, pins)) return new(false, "Only a mentor can remove another student from this computer.");
+        var theirLock = Locked(profileId);
+        var mentor = !self && (pins || theirLock) && await MentorInUseAsync();
+        if (!OwnPin.CanRemove(self, mentor, pins, theirLock))
+            return new(false, theirLock && !pins ? FirstOf(NameOf(record)) + " protected their name with a PIN. Only they or a mentor can remove it." : "Only a mentor can remove another student from this computer.");
         if (self)
         {
             await lifecycle.WaitAsync();
@@ -898,7 +1108,7 @@ internal sealed partial class AgentHost
         }
         var theirs = ClientsOf(profileId);
         await theirs.Sessions.SignOutSessionAsync();
-        lock (profileGate) { byProfile.Remove(profileId); hasPin.Remove(profileId); }
+        lock (profileGate) { byProfile.Remove(profileId); hasPin.Remove(profileId); locked.Remove(profileId); }
         SaveIndex(ix => ix.Without(profileId));
         profiles.Forget(profileId);
         log.Info("profiles: removed " + record.Email + "; no file was deleted");
@@ -917,7 +1127,8 @@ internal sealed partial class AgentHost
         SaveIndex(ix => ix with { PinsRequired = on, PinsChangedBy = who, PinsChangedAt = now });
         log.Info($"profiles: PINs turned {(on ? "on" : "off")} by {who}");
         RaiseView();
-        return new(true, on ? "Each student types their PIN when they switch on this computer." : "PINs are off on this computer. Picking a name switches at once.");
+        return new(true, on ? "Each student types their PIN when they switch on this computer."
+            : "PINs are off on this computer. Picking a name switches at once, except names protected with their own PIN.");
     }
 
     // The rest of a turn-off, also after a crash in the middle of one: the student in use's
@@ -936,6 +1147,7 @@ internal sealed partial class AgentHost
             index = ProfileIndex.Empty;
             byProfile.Clear();
             hasPin.Clear();
+            locked.Clear();
             pendingAdd = null;
         }
     }
@@ -953,6 +1165,8 @@ internal sealed partial class AgentHost
     private bool MoveSecret(string fromFolder, string toFolder)
     {
         var from = ProfileStore.SecretFile(fromFolder, ProfileStore.SessionSecret);
+        // A locked name keeps its sign-in under the locked name (OwnPin); secrets\ has no lock.
+        if (!File.Exists(from) && File.Exists(ProfileStore.SecretFile(fromFolder, OwnPin.LockedSession))) from = ProfileStore.SecretFile(fromFolder, OwnPin.LockedSession);
         try
         {
             if (!File.Exists(from)) return false;

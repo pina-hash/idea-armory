@@ -66,6 +66,12 @@ internal sealed partial class TrayApp : IShellSurface
         window?.PostWhenReady(BridgeMessages.RevealMessage(vaultPath));
     });
 
+    void IShellSurface.RevealProject(string projectId) => Post(() =>
+    {
+        OpenWindow();
+        window?.PostWhenReady(BridgeMessages.RevealProjectMessage(projectId));
+    });
+
     Task<bool> IShellSurface.ConfirmAsync(ShellQuestion question)
     {
         var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

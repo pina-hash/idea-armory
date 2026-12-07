@@ -57,7 +57,7 @@
 	 * @typedef {'system' | 'idea' | 'spaceWhite'} ThemeSetting
 	 * @typedef {'idea' | 'spaceWhite'} EffectiveTheme
 	 * @typedef {'off' | 'on' | 'afterSignIn' | 'crowded' | 'partial' | 'broken'} BadgesState
-	 * @typedef {'choose' | 'pin' | 'newPin' | 'adding' | 'switching' | 'signInAgain' | 'tooNew'} PickerStep
+	 * @typedef {'choose' | 'pin' | 'newPin' | 'adding' | 'switching' | 'signInAgain' | 'tooNew' | 'offerPin'} PickerStep
 	 * @typedef {'none' | 'attached' | 'cantSaveDown' | 'administrator'} SolidWorksState
 	 */
 
@@ -311,6 +311,7 @@
 	 * @property {boolean} needsSignIn     their sign-in here ended: picking them opens the browser
 	 * @property {boolean} hasPin
 	 * @property {boolean} canRemove       Remove in Settings: themselves, or anyone for a mentor
+	 * @property {boolean} locked          they protected their own name with a PIN: picking it asks for the PIN even with computer PINs off
 	 */
 
 	/**
@@ -326,6 +327,7 @@
 	 * @property {string | null} ownerWaiting  unused since 0.5.0; always null
 	 * @property {string | null} fromName      switching: the student whose last file finishes first
 	 * @property {ConnectPhase | null} connectPhase  adding and signInAgain: where the browser sign-in is
+	 * @property {'offer' | 'lock' | 'unlock' | 'change' | null} own  pin, newPin and offerPin: the student in use's own PIN step, else null
 	 */
 
 	/**
@@ -449,7 +451,7 @@
 	 * An actionResult with requestId 'shell' answers something File Explorer's right-click or a
 	 * notification asked for; reveal is Show in Armory (a file's detail, or Team files at a
 	 * folder; '' is Home).
-	 * @typedef {{ type: 'view', view: AgentView } | { type: 'fileDetail', detail: FileDetailView } | { type: 'activity', activity: ActivityView } | { type: 'actionResult', requestId: string, ok: boolean, message: string, offer: string | null } | { type: 'windowShot', requestId: string, ok: boolean, id: string | null, url: string | null, width: number, height: number, bytes: number, scaled: boolean, message: string | null } | { type: 'myFeedback', requestId: string, state: FeedbackListState, pictures: boolean, message: string | null, notes: FeedbackNoteView[] } | { type: 'reveal', path: string } | { type: 'noticeItems', requestId: string, key: string, count: number, groups: NoticeReasonView[] }} HostMessage
+	 * @typedef {{ type: 'view', view: AgentView } | { type: 'fileDetail', detail: FileDetailView } | { type: 'activity', activity: ActivityView } | { type: 'actionResult', requestId: string, ok: boolean, message: string, offer: string | null } | { type: 'windowShot', requestId: string, ok: boolean, id: string | null, url: string | null, width: number, height: number, bytes: number, scaled: boolean, message: string | null } | { type: 'myFeedback', requestId: string, state: FeedbackListState, pictures: boolean, message: string | null, notes: FeedbackNoteView[] } | { type: 'reveal', path: string } | { type: 'revealProject', projectId: string } | { type: 'noticeItems', requestId: string, key: string, count: number, groups: NoticeReasonView[] }} HostMessage
 	 */
 
 	/**
@@ -501,6 +503,7 @@
 	 *   forgotPin: { profileId }              (the browser sign-in as that same student)
 	 *   removeProfile: { profileId }          (forgets their sign-in and PIN; no file is deleted)
 	 *   setPinsRequired: { on }               (a mentor only)
+	 *   ownPin: { step }                      (the student in use's own PIN: lock, unlock or change; PROFILES.md G11)
 	 *   keepLocal: { paths }                  (a solidWorks notice's "Keep this file on this computer only")
 	 *   saveDown: { paths }                   (a solidWorks notice's "Save it in 2025 now": saved again in the project's year)
 	 * @typedef {'ready' | 'connect' | 'cancelConnect' | 'signOut' | 'pause' | 'resume'
@@ -510,7 +513,7 @@
 	 *   | 'reportProblem' | 'openIncidents' | 'sendFeedback' | 'takeBackAll' | 'takeOverFolder' | 'switchAccount'
 	 *   | 'putBackKeptCopy' | 'captureWindow' | 'readMyFeedback' | 'turnOnBadges' | 'repairVaultRoot' | 'readNoticeItems'
 	 *   | 'showPicker' | 'pickProfile' | 'enterPin' | 'setPin' | 'addProfile' | 'forgotPin' | 'cancelPicker'
-	 *   | 'removeProfile' | 'setPinsRequired'
+	 *   | 'removeProfile' | 'setPinsRequired' | 'ownPin'
 	 *   | 'keepLocal' | 'saveDown' | 'openRecovery' | 'saveBlockedAction'} PageMessageType
 	 */
 
@@ -535,10 +538,10 @@
 	/* ------------------------------------------------------- Message lists */
 
 	/** Page to host message types (BRIDGE.md, "Page to host"). */
-	var PAGE_TO_HOST = ['ready', 'connect', 'cancelConnect', 'signOut', 'pause', 'resume', 'openVault', 'openFile', 'launchFile', 'showInFolder', 'checkOut', 'checkIn', 'undoCheckOut', 'takeBack', 'createFolder', 'renameFolder', 'deleteFolder', 'renameFile', 'moveFile', 'trashFile', 'addFiles', 'dropFiles', 'dismissNotice', 'saveSettings', 'chooseVaultRoot', 'reportProblem', 'openIncidents', 'sendFeedback', 'takeBackAll', 'takeOverFolder', 'switchAccount', 'putBackKeptCopy', 'captureWindow', 'readMyFeedback', 'turnOnBadges', 'repairVaultRoot', 'readNoticeItems', 'showPicker', 'pickProfile', 'enterPin', 'setPin', 'addProfile', 'forgotPin', 'cancelPicker', 'removeProfile', 'setPinsRequired', 'keepLocal', 'saveDown', 'openRecovery', 'saveBlockedAction'];
+	var PAGE_TO_HOST = ['ready', 'connect', 'cancelConnect', 'signOut', 'pause', 'resume', 'openVault', 'openFile', 'launchFile', 'showInFolder', 'checkOut', 'checkIn', 'undoCheckOut', 'takeBack', 'createFolder', 'renameFolder', 'deleteFolder', 'renameFile', 'moveFile', 'trashFile', 'addFiles', 'dropFiles', 'dismissNotice', 'saveSettings', 'chooseVaultRoot', 'reportProblem', 'openIncidents', 'sendFeedback', 'takeBackAll', 'takeOverFolder', 'switchAccount', 'putBackKeptCopy', 'captureWindow', 'readMyFeedback', 'turnOnBadges', 'repairVaultRoot', 'readNoticeItems', 'showPicker', 'pickProfile', 'enterPin', 'setPin', 'addProfile', 'forgotPin', 'cancelPicker', 'removeProfile', 'setPinsRequired', 'ownPin', 'keepLocal', 'saveDown', 'openRecovery', 'saveBlockedAction'];
 
 	/** Host to page message types (BRIDGE.md, "Host to page"). */
-	var HOST_TO_PAGE = ['view', 'fileDetail', 'activity', 'actionResult', 'windowShot', 'myFeedback', 'reveal', 'noticeItems'];
+	var HOST_TO_PAGE = ['view', 'fileDetail', 'activity', 'actionResult', 'windowShot', 'myFeedback', 'reveal', 'revealProject', 'noticeItems'];
 
 	/** Required fields per page-to-host type, as the host's message records name them. */
 	var REQUIRED = {
@@ -572,13 +575,14 @@
 		forgotPin: ['profileId'],
 		removeProfile: ['profileId'],
 		setPinsRequired: ['on'],
+		ownPin: ['step'],
 		keepLocal: ['paths'],
 		saveDown: ['paths'],
 		readNoticeItems: ['key']
 	};
 
 	/** Actions: each carries a requestId, and the host answers it with one actionResult. */
-	var ACTIONS = ['launchFile', 'checkOut', 'checkIn', 'undoCheckOut', 'takeBack', 'createFolder', 'renameFolder', 'deleteFolder', 'renameFile', 'moveFile', 'trashFile', 'addFiles', 'dropFiles', 'reportProblem', 'sendFeedback', 'takeBackAll', 'takeOverFolder', 'putBackKeptCopy', 'turnOnBadges', 'pickProfile', 'enterPin', 'setPin', 'addProfile', 'forgotPin', 'removeProfile', 'setPinsRequired', 'keepLocal', 'saveDown', 'repairVaultRoot', 'saveBlockedAction'];
+	var ACTIONS = ['launchFile', 'checkOut', 'checkIn', 'undoCheckOut', 'takeBack', 'createFolder', 'renameFolder', 'deleteFolder', 'renameFile', 'moveFile', 'trashFile', 'addFiles', 'dropFiles', 'reportProblem', 'sendFeedback', 'takeBackAll', 'takeOverFolder', 'putBackKeptCopy', 'turnOnBadges', 'pickProfile', 'enterPin', 'setPin', 'addProfile', 'forgotPin', 'removeProfile', 'setPinsRequired', 'ownPin', 'keepLocal', 'saveDown', 'repairVaultRoot', 'saveBlockedAction'];
 
 	/** Asks: each carries a requestId too, and the host answers it with a message of its own
 	 *  (windowShot, myFeedback, noticeItems), never actionResult. */
@@ -1157,6 +1161,7 @@
 				case 'cancelPicker':
 				case 'removeProfile':
 				case 'setPinsRequired':
+				case 'ownPin':
 					handleShared(message);
 					break;
 				case 'openVault':
@@ -1193,7 +1198,7 @@
 					break;
 				case 'cancelPicker':
 					clearTimeout(sharedTimer);
-					view = shared.step(view, 'choose');
+					view = shared.cancel(view);
 					break;
 				case 'pickProfile':
 					view = shared.pick(view, id);
@@ -1207,7 +1212,7 @@
 					if (/^(\d)\1{3}$/.test(message.pin) || '0123456789'.indexOf(message.pin) >= 0 || '9876543210'.indexOf(message.pin) >= 0) {
 						view.profiles.step.message = "Pick a PIN that's harder to guess than 1234.";
 						ok = false;
-					} else view = shared.use(view, id);
+					} else view = shared.setPin(view, id);
 					break;
 				case 'addProfile':
 					view = shared.step(view, 'adding', { connectPhase: 'waitingForBrowser' });
@@ -1229,10 +1234,16 @@
 					view = gone.view;
 					words = gone.name + ' was removed from this computer. No files were deleted.';
 					break;
+				case 'ownPin':
+					var own = shared.ownPin(view, message.step);
+					view = own.view;
+					ok = own.ok;
+					words = own.words;
+					break;
 				case 'setPinsRequired':
 					view.profiles.pinsRequired = !!message.on;
 					view.profiles.pinsNote = 'Turned ' + (message.on ? 'on' : 'off') + ' by ' + (view.account ? view.account.email.split('@')[0] : 'a mentor') + ' on Oct 1.';
-					words = message.on ? 'Each student types their PIN when they switch on this computer.' : 'PINs are off on this computer. Picking a name switches at once.';
+					words = message.on ? 'Each student types their PIN when they switch on this computer.' : 'PINs are off on this computer. Picking a name switches at once, except names protected with their own PIN.';
 					break;
 			}
 			postView();
@@ -1316,7 +1327,7 @@
 
 		/**
 		 * Calls `handler` with every host message (view, fileDetail, activity, actionResult,
-		 * windowShot, myFeedback, reveal).
+		 * windowShot, myFeedback, reveal, revealProject).
 		 * @param {(message: HostMessage) => void} handler
 		 * @returns {() => void} stops listening
 		 */

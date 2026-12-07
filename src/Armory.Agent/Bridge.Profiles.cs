@@ -13,6 +13,7 @@ internal sealed record AddProfileMessage(string? RequestId);
 internal sealed record ForgotPinMessage(string? ProfileId, string? RequestId);
 internal sealed record RemoveProfileMessage(string? ProfileId, string? RequestId);
 internal sealed record SetPinsRequiredMessage(bool? On, string? RequestId);
+internal sealed record OwnPinMessage(string? Step, string? RequestId);
 
 internal sealed partial class Bridge
 {
@@ -61,6 +62,11 @@ internal sealed partial class Bridge
             case BridgeMessages.SetPinsRequired:
                 var pins = Read<SetPinsRequiredMessage>(message);
                 await AnswerAsync(type, 0, asked, pins?.RequestId, pins?.On is { } wanted ? host.SetPinsRequiredAsync(wanted) : Refuse(new ActionResult(false, "")));
+                break;
+            case BridgeMessages.OwnPin:
+                var own = Read<OwnPinMessage>(message);
+                await AnswerAsync(type, 0, asked, own?.RequestId,
+                    own?.Step is PickerOwn.Lock or PickerOwn.Unlock or PickerOwn.Change ? host.OwnPinAsync(own.Step) : Refuse(new ActionResult(false, "")));
                 break;
         }
     }

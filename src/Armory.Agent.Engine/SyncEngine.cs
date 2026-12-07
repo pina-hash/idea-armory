@@ -42,6 +42,10 @@ public sealed record EngineOptions
     // download or upload. With live updates joined the slice lasts until a live event comes after
     // PassSlice, and at most LivePassSlice: the team's changes arrive as they happen.
     public TimeSpan PassSlice { get; init; } = TimeSpan.FromSeconds(8);
+    // A window action's pass goes on from a read of every project made this recently (0.6.7,
+    // SyncEngine.Responsive.cs): it reads only what its own files need, never the whole server
+    // again a moment after the loop did.
+    public TimeSpan ActionReusesReadFor { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan LivePassSlice { get; init; } = TimeSpan.FromSeconds(60);
     public TimeSpan IdleAfter { get; init; } = TimeSpan.FromMinutes(2);
     public TimeSpan StaleMarkerAfter { get; init; } = TimeSpan.FromMinutes(10);
@@ -951,8 +955,12 @@ public sealed partial class SyncEngine : IAsyncDisposable
     private async Task<bool> RefreshAsync(CancellationToken ct, bool mayGiveWay = false)
     {
         refreshCut = false;
+        // A window action's pass a moment after a read of every project goes on from it, and
+        // reads only what its own files need (0.6.7, SyncEngine.Responsive.cs).
+        var reuse = ReusableRead();
+        var reused = 0;
         IReadOnlyList<RemoteProject> projects;
-        try { projects = await ProjectListAsync(ct); }
+        try { projects = reuse is not null ? listedProjects! : await ProjectListAsync(ct); }
         catch (ArmoryOfflineException) { return false; }
         catch (ArmorySignedOutException) { return false; }
         if (inPass) refreshesThisPass++;
@@ -1027,6 +1035,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     // An archived project is not read, unless this computer still has check outs
                     // there to check in (addendum 7); its change cursor stays for when it is restored.
                     if (ps.Archived && !state.Files.Values.Any(f => f.ProjectId == ps.Id && MineToFinish(f))) continue;
+                    // As last read a moment ago, and nothing since says it changed.
+                    if (reuse is not null && !MustRead(reuse, ps)) { read.Add(ps.Id); reused++; continue; }
                     // A quiet project (0.5.3): a loop pass reads its feed at most every
                     // QuietProjectEvery until it moves again (SyncEngine.Schedule.cs).
                     if (!ps.Archived && QuietForNow(ps)) { read.Add(ps.Id); continue; }
@@ -1095,6 +1105,15 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 }
                 RememberHolders();
                 MarkDirty();
+                if (!refreshCut)
+                {
+                    if (reuse is null) ReadEverything();
+                    else
+                    {
+                        ReadsReused++;
+                        flight?.Note("serverReused", $"{reused} projects as read {deps.Clock.GetElapsedTime(serverReadAt).TotalMilliseconds:F0} ms before");
+                    }
+                }
                 return true;
             }
             catch (Exception error) when (Stopped(error)) { MarkDirty(); return false; }
@@ -1674,7 +1693,8 @@ public sealed partial class SyncEngine : IAsyncDisposable
             flight?.PassYield(paused ? "pause" : actionsWaiting > 0 ? "action" : "slice", run.Count - begun, (long)deps.Clock.GetElapsedTime(started).TotalMilliseconds, carried);
             return;
         }
-        await RunConcurrentlyAsync(run, RunUnitAsync, notStarted: unit =>
+        // A window action's own units: their downloads go first (SyncEngine.Responsive.cs).
+        await RunConcurrentlyAsync(run, passScope is not null ? RunFirstAsync : RunUnitAsync, notStarted: unit =>
         {
             // Offline: what was not started yet is planned offline, its intents journaled.
             foreach (var planned in unit) JournalOffline(Reconciler.Plan(planned.Input with { IsOnline = false }), planned.State);

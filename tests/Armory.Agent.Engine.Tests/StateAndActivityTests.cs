@@ -328,6 +328,53 @@ public sealed class StateAndActivityTests
             activity.Snapshot().Log.Select(l => l.Line).ToArray());
     }
 
+    // 0.6.7 (field incident on 0.6.6: a check out waited 7.4 seconds on a 56 KB download beside
+    // four large ones, and the window only said "Downloading 12 of 1,600 files"): while a window
+    // action waits on a download of its own, the line is about that file, in plain words, and the
+    // running lines say once that it goes first.
+    [Fact]
+    public void A_click_s_own_download_is_the_line_while_it_runs()
+    {
+        var activity = new ActivityTracker(new ManualClock());
+        for (var i = 0; i < 40; i++) activity.Expect(Directions.Download, $"Robot/Part-{i}.SLDPRT", 11 * 1024 * 1024);
+        var background = activity.Start(Directions.Download, "Robot/Part-0.SLDPRT", 11 * 1024 * 1024);
+        Assert.StartsWith("Downloading 0 of 40 files", activity.Snapshot().Line);
+        var mine = activity.Start(Directions.Download, "Robot/Plate.SLDPRT", 56 * 1024, first: true);
+        mine.Report(12 * 1024);
+        background.Report(5 * 1024 * 1024);
+        Assert.Equal("Getting Plate.SLDPRT: 12 KB of 56 KB", activity.Snapshot().Line);
+        Assert.Contains("Getting Plate.SLDPRT first (56 KB), ahead of other downloads", activity.Snapshot().Log.Select(l => l.Line));
+        activity.Finish(mine);
+        Assert.StartsWith("Downloading 1 of 41 files", activity.Snapshot().Line);
+    }
+
+    // 0.6.7: a background download's writes wait while a window action's download runs, at most
+    // the longest hold at a time, and go straight through otherwise.
+    [Fact]
+    public async Task A_background_download_holds_while_a_click_s_download_runs()
+    {
+        var lane = new PriorityLane();
+        using var copy = new MemoryStream();
+        var held = new HeldStream(copy, lane, TimeSpan.FromSeconds(10));
+        await held.WriteAsync(new byte[] { 1 });
+        Assert.Equal(0, lane.Holds);
+        var first = lane.Enter();
+        var write = held.WriteAsync(new byte[] { 2 }).AsTask();
+        await Task.Delay(100);
+        Assert.False(write.IsCompleted);
+        Assert.Equal(1, copy.Length);
+        first.Dispose();
+        await write.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new byte[] { 1, 2 }, copy.ToArray());
+        Assert.Equal(1, lane.Holds);
+        // Never longer than the longest hold, so the stall clock never runs out.
+        using var again = lane.Enter();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await new HeldStream(copy, lane, TimeSpan.FromMilliseconds(200)).WriteAsync(new byte[] { 3 });
+        Assert.InRange(watch.ElapsedMilliseconds, 150, 4000);
+        Assert.Equal(3, copy.Length);
+    }
+
     // 0.4.2: a file SolidWorks keeps open is tried again often at first and then less and less
     // (IDEA-06 ran a whole pass every 3.3 seconds for as long as SolidWorks had its assembly).
     [Fact]

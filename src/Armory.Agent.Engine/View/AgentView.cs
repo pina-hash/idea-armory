@@ -83,15 +83,18 @@ public sealed record ProfilesView(bool Showing, string? CurrentId, string Shared
 // One student on this computer. Waiting: what they had waiting when Armory last stopped for them
 // ("2 files checked out"), in Folder (the shared folder, or their own when OwnFolder). Hue: one of
 // eight circle colors for the initials. NeedsSignIn: their sign-in here ended (or is missing).
+// Locked: they locked their own name with a PIN (OwnPin), so picking it asks for the PIN even with
+// computer PINs off.
 public sealed record ProfileView(string Id, string Name, string Email, string Initials, int Hue, bool Current, string? LastUsedAt,
-    string Folder, bool OwnFolder, string? Waiting, bool NeedsSignIn, bool HasPin, bool CanRemove);
+    string Folder, bool OwnFolder, string? Waiting, bool NeedsSignIn, bool HasPin, bool CanRemove, bool Locked);
 // Where the picker is (PickerSteps). ProfileId: whose step it is. Message: one sentence for it
 // (a wrong PIN, a sign-in that didn't finish). WaitSeconds: until another PIN may be tried.
 // OwnFolder, OwnerName and OwnerWaiting: unused since 0.5.0 (one folder for everyone, no folderBusy step); always null.
 // FromName: the student Armory is finishing for while switching. ConnectPhase: the browser
-// sign-in of the adding and signInAgain steps (ConnectView's phases).
+// sign-in of the adding and signInAgain steps (ConnectView's phases). Own: what a pin, newPin or
+// offerPin step is for when it is about the student in use's own PIN (PickerOwn), else null.
 public sealed record PickerStepView(string Kind, string? ProfileId, string? Message, int? TriesLeft, int? WaitSeconds,
-    string? OwnFolder, string? OwnerName, string? OwnerWaiting, string? FromName, string? ConnectPhase);
+    string? OwnFolder, string? OwnerName, string? OwnerWaiting, string? FromName, string? ConnectPhase, string? Own);
 // The SolidWorks link, for Settings (docs/agent/SOLIDWORKS.md): none ("SolidWorks isn't
 // running."), attached ("Linked to SolidWorks 2026 SP4.1. It saves team files in 2025."),
 // cantSaveDown (Line says which year, Detail why and what to do) or administrator (SolidWorks
@@ -163,7 +166,14 @@ public static class Connections
 public static class PickerSteps
 {
     public const string Choose = "choose", Pin = "pin", NewPin = "newPin", Adding = "adding", Switching = "switching",
-        SignInAgain = "signInAgain", TooNew = "tooNew";
+        SignInAgain = "signInAgain", TooNew = "tooNew",
+        // The one-time offer to lock one's own name with a PIN, right after a pick (OwnPin.Offer).
+        OfferPin = "offerPin";
+}
+// A student's own PIN (OwnPin): the ownPin message's step, and PickerStepView.Own.
+public static class PickerOwn
+{
+    public const string Offer = "offer", Lock = "lock", Unlock = "unlock", Change = "change";
 }
 public static class SyncStates
 {
@@ -230,9 +240,9 @@ public static class BridgeMessages
     // and readMyFeedback, each with the requestId it answers.
     // Reveal: Show in Armory from File Explorer's right-click (the window on a file's detail, or
     // Team files at a folder; "" is Home).
-    public const string View = "view", FileDetail = "fileDetail", Activity = "activity", ActionResult = "actionResult", Reveal = "reveal";
+    public const string View = "view", FileDetail = "fileDetail", Activity = "activity", ActionResult = "actionResult", Reveal = "reveal", RevealProject = "revealProject";
     public const string WindowShot = "windowShot", MyFeedback = "myFeedback";
-    public static readonly IReadOnlyList<string> HostToPage = [View, FileDetail, Activity, ActionResult, WindowShot, MyFeedback, Reveal, NoticeItems];
+    public static readonly IReadOnlyList<string> HostToPage = [View, FileDetail, Activity, ActionResult, WindowShot, MyFeedback, Reveal, RevealProject, NoticeItems];
     public const string Ready = "ready", Connect = "connect", CancelConnect = "cancelConnect", SignOut = "signOut", Pause = "pause", Resume = "resume",
         OpenVault = "openVault", OpenFile = "openFile", LaunchFile = "launchFile", ShowInFolder = "showInFolder", CheckOut = "checkOut", CheckIn = "checkIn",
         UndoCheckOut = "undoCheckOut", TakeBack = "takeBack", CreateFolder = "createFolder", RenameFolder = "renameFolder", DeleteFolder = "deleteFolder",
@@ -248,7 +258,9 @@ public static class BridgeMessages
     // A computer shared by several students (docs/agent/PROFILES.md).
     public const string ShowPicker = "showPicker", PickProfile = "pickProfile", EnterPin = "enterPin", SetPin = "setPin", AddProfile = "addProfile",
         ForgotPin = "forgotPin", CancelPicker = "cancelPicker", RemoveProfile = "removeProfile",
-        SetPinsRequired = "setPinsRequired";
+        SetPinsRequired = "setPinsRequired",
+        // A student's own PIN: { step: "lock" | "unlock" | "change" } for the student in use.
+        OwnPin = "ownPin";
     // The SolidWorks link's save down (docs/agent/SOLIDWORKS.md).
     public const string KeepLocal = "keepLocal", SaveDown = "saveDown";
     // 0.5.3: "Show me" on the card about work Armory kept aside (its recovery folder in File Explorer).
@@ -257,7 +269,7 @@ public static class BridgeMessages
         CheckOut, CheckIn, UndoCheckOut, TakeBack, CreateFolder, RenameFolder, DeleteFolder, MoveFile, RenameFile, TrashFile, AddFiles, DropFiles, DismissNotice, SaveSettings, ChooseVaultRoot,
         ReportProblem, OpenIncidents, SendFeedback, TakeBackAll, TakeOverFolder, SwitchAccount, PutBackKeptCopy, TurnOnBadges, RepairVaultRoot,
         CaptureWindow, ReadMyFeedback, ReadNoticeItems,
-        ShowPicker, PickProfile, EnterPin, SetPin, AddProfile, ForgotPin, CancelPicker, RemoveProfile, SetPinsRequired,
+        ShowPicker, PickProfile, EnterPin, SetPin, AddProfile, ForgotPin, CancelPicker, RemoveProfile, SetPinsRequired, OwnPin,
         KeepLocal, SaveDown, OpenRecovery, SaveBlockedAction];
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -286,6 +298,8 @@ public static class BridgeMessages
     // The requestId of an answer to something File Explorer or a notification asked for.
     public const string ShellRequest = "shell";
     public static string RevealMessage(string path) => JsonSerializer.Serialize(new { type = Reveal, path }, Json);
+    // The website's project link (0.6.7): the window on that project's top folder.
+    public static string RevealProjectMessage(string projectId) => JsonSerializer.Serialize(new { type = RevealProject, projectId }, Json);
     // The answer to readNoticeItems: the list's fields beside the type and requestId (items null
     // when the card is gone).
     public static string NoticeItemsMessage(string? requestId, string key, NoticeItemsView? items)

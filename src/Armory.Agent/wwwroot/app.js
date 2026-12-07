@@ -104,6 +104,12 @@
 	 *  that Windows had none for, and when: not asked for again for a minute. */
 	var thumbsLoaded = {};
 	var thumbsMissing = {};
+	// 3D previews asked for, by address: a Promise of the shape, or of null when there is none.
+	var meshes = {};
+	// The addresses whose shape arrived: a page drawn again keeps the 3D mark at once.
+	var meshesHere = {};
+	// The 3D view open in the bigger picture, if any.
+	var picture3d = null;
 
 	/* ------------------------------------------------------------- Words */
 
@@ -522,6 +528,9 @@
 		// The header.
 		vault: function (c) { return 'Open your Armory folder, ' + c.root + ', in File Explorer.'; },
 		expandPicture: 'See a bigger picture of this file.',
+		expandPicture3d: 'See a bigger picture of this file, or turn it in 3D.',
+		pictureFlat: 'Show the picture SolidWorks saved in the file.',
+		picture3d: 'Turn the part in 3D. Drag to turn it, scroll to zoom, double-click to fit it.',
 		closePicture: 'Close the bigger picture and go back to the file.',
 		feedback: 'Tell the IDEA team what got in your way, an idea you have, or something you like.',
 		settings: 'Change where your files are kept, how Armory starts, and its colors.',
@@ -541,9 +550,18 @@
 			if (c.needsSignIn) return 'Continue as ' + c.name + '. Your sign-in here ended, so your browser opens to sign in again.';
 			return c.pins ? 'Continue as ' + c.name + '. You type your PIN next.' : 'Continue as ' + c.name + '.';
 		},
+		ownPinSwitch: function (c) {
+			return c.on
+				? 'On: picking your name asks for your PIN. Click to turn it off. You type your PIN first.'
+				: 'Off: anyone here can pick your name. Click to choose a 4-digit PIN for it.';
+		},
+		ownPinChange: 'Choose a new 4-digit PIN. You type the one you have first.',
+		offerAdd: 'Choose a 4-digit PIN, so only you can pick your name here.',
+		offerSkip: 'Keep going without a PIN. You can add one later in Settings.',
 		addStudent: 'Add yourself to this computer. You sign in with your school Google account once, then pick your name each time.',
 		forgotPin: 'Sign in with your school Google account instead, then choose a new PIN.',
 		pickerBack: 'Go back to the list of students.',
+		ownBack: 'Go back and change nothing.',
 		addAgain: 'Open your browser and try to add yourself again.',
 		addCancel: 'Stop adding a student and go back to the list.',
 		signInCancel: 'Stop signing in and go back to the list of students.',
@@ -1088,7 +1106,7 @@
 		html += step(2, current, 'Sign in with your school Google account.');
 		html += step(3, current, 'Come back here to find your files in <span class="mono-inline">' + esc(v.vaultRoot) + '</span>.');
 		html += '</ol>';
-		if (waiting) html += lcdPlate('look', 'Waiting for Google', v.connect.message || 'Finish signing in in your browser. This window updates by itself.', true);
+		if (waiting) html += lcdPlate('wait', 'Waiting for Google', v.connect.message || 'Finish signing in in your browser. This window updates by itself.', true);
 		else if (finishing) html += lcdPlate('ok', 'Getting your files', v.connect.message || 'Almost done.', true);
 		else if (failed) html += lcdPlate('bad', "Sign-in didn't finish", plainHelp(v.connect.message) || 'Check that you\'re online, then try again.', false);
 		html += '<div class="connect-actions">';
@@ -1115,10 +1133,15 @@
 
 	/** A dark glass plate with a lit readout: what is happening right now, in a few
 	 *  words, and one plain sentence under it. */
+	/** A status plate. tone: ok, look (something to look at), bad, or wait: nothing is wrong,
+	 *  Armory is waiting on the student (the browser sign-in). A new student read the old
+	 *  amber warning triangle on "Waiting for Google" as an error, so waiting wears the calm
+	 *  plate and a clock. */
 	function lcdPlate(tone, readout, words, live) {
+		var glyph = tone === 'bad' ? 'cant' : tone === 'ok' ? 'check' : tone === 'wait' ? 'clock' : 'note';
 		return (
-			'<div class="lcd-plate" data-tone="' + tone + '" role="status">' +
-			'<p class="lcd' + (live ? ' live' : '') + '">' + icon(tone === 'bad' ? 'cant' : tone === 'ok' ? 'check' : 'note', 'lcd-icon') + '<span>' + esc(readout) + '</span></p>' +
+			'<div class="lcd-plate" data-tone="' + (tone === 'wait' ? 'ok' : tone) + '" role="status">' +
+			'<p class="lcd' + (live ? ' live' : '') + '">' + icon(glyph, 'lcd-icon') + '<span>' + esc(readout) + '</span></p>' +
 			(words ? '<p class="lcd-words">' + esc(words) + '</p>' : '') +
 			'</div>'
 		);
@@ -1209,6 +1232,7 @@
 		if (p.current) return 'Using Armory now';
 		if (p.needsSignIn) return 'Sign in again to continue';
 		if (p.waiting) return firstName(p.name) + ' has ' + p.waiting + ' here';
+		if (p.locked) return 'Needs a PIN';
 		if (p.lastUsedAt) return 'Last here ' + ago(p.lastUsedAt);
 		return 'New on this computer';
 	}
@@ -1223,8 +1247,17 @@
 		newPin: 'Choose your PIN',
 		adding: 'Add a student',
 		signInAgain: 'Sign in again',
-		switching: 'Switching students'
+		switching: 'Switching students',
+		offerPin: 'Add a PIN to your name?'
 	};
+
+	/** A step's title. The student in use's own PIN steps say what they are for. */
+	function pickerTitle(s) {
+		if (s.own === 'lock') return 'Protect your name';
+		if (s.own === 'unlock') return 'Turn off your PIN';
+		if (s.own === 'change') return s.kind === 'newPin' ? 'Choose your new PIN' : 'Change your PIN';
+		return PICKER_TITLES[s.kind] || 'Who is using Armory?';
+	}
 
 	function pickerHtml(v) {
 		var s = v.profiles.step;
@@ -1240,13 +1273,14 @@
 			pickerUi.mismatch = false;
 		}
 		if (s.profileId) pickerUi.lastProfile = s.profileId;
-		var html = titleBar('h1', PICKER_TITLES[s.kind] || 'Who is using Armory?');
+		var html = titleBar('h1', pickerTitle(s));
 		html += '<div class="connect plate-recess picker"><div class="connect-inner brackets picker-inner" data-step="' + esc(s.kind) + '">';
 		if (s.kind === 'pin') html += pinStepHtml(v, s);
 		else if (s.kind === 'newPin') html += newPinStepHtml(v, s);
 		else if (s.kind === 'adding') html += addingStepHtml(v, s);
 		else if (s.kind === 'signInAgain') html += signInStepHtml(v, s);
 		else if (s.kind === 'switching') html += switchingStepHtml(v, s);
+		else if (s.kind === 'offerPin') html += offerPinStepHtml(v, s);
 		else if (s.kind === 'tooNew') html += lcdPlate('bad', 'Update Armory', s.message, false);
 		else html += chooseStepHtml(v, s);
 		return html + '</div></div>';
@@ -1279,15 +1313,15 @@
 			'<p class="lead">' +
 			(pr.profiles.length
 				? pr.pinsRequired ? 'Pick your name, then type your PIN.' : 'Pick your name to continue.'
-				: 'Nobody uses Armory on this computer yet. Add yourself to start: you sign in with your school Google account once, then pick your name here each time.') +
+				: 'Nobody uses Armory on this computer yet. Click Add a student to start. You sign in with Google once, then pick your name here.') +
 			'</p>';
 		html += '<ul class="picker-tiles" aria-label="Students on this computer">';
 		pr.profiles.forEach(function (p) {
 			var k = 'pf-' + p.id;
 			html +=
 				'<li><button class="pad profile-tile" type="button" data-action="pickProfile" data-profile-id="' + esc(p.id) + '" data-key="' + esc(k) + '"' +
-				(p.current ? ' aria-current="true"' : '') + busyAttrs(k) + tipAttr('pickTile', { name: p.name, current: p.current, needsSignIn: p.needsSignIn, pins: pr.pinsRequired }) + '>' +
-				faceHtml(p, 'tile-face') + '<span class="tile-name">' + esc(p.name) + '</span><span class="tile-line">' + esc(glue(tileLine(p))) + '</span></button></li>';
+				(p.current ? ' aria-current="true"' : '') + busyAttrs(k) + tipAttr('pickTile', { name: p.name, current: p.current, needsSignIn: p.needsSignIn, pins: pr.pinsRequired || p.locked }) + '>' +
+				faceHtml(p, 'tile-face') + '<span class="tile-name">' + esc(p.name) + '</span><span class="tile-line">' + (p.locked && !p.current && !p.needsSignIn && !p.waiting ? icon('key', 'icon tile-key') : '') + esc(glue(tileLine(p))) + '</span></button></li>';
 		});
 		html +=
 			'<li><button class="pad profile-tile add-tile" type="button" data-action="addProfile" data-key="pf-add"' + busyAttrs('pf-add') + tipAttr('addStudent') + '>' +
@@ -1296,7 +1330,11 @@
 		html += '</ul>';
 		var foot = [];
 		if (current) foot.push('Armory keeps working for ' + firstName(current.name) + ' until someone else picks their name.');
-		if (!pr.pinsRequired && pr.profiles.length) foot.push('PINs are off on this computer.' + (pr.pinsNote ? ' ' + pr.pinsNote : ''));
+		var anyLocked = pr.profiles.some(function (p) {
+			return p.locked;
+		});
+		if (!pr.pinsRequired && pr.profiles.length)
+			foot.push(anyLocked ? 'Only names marked Needs a PIN ask for one.' : 'PINs are off on this computer.' + (pr.pinsNote ? ' ' + pr.pinsNote : ''));
 		if (foot.length) html += '<p class="connect-foot">' + esc(glue(foot.join(' '))) + '</p>';
 		return html;
 	}
@@ -1315,13 +1353,14 @@
 		var message = s.message || '';
 		if (s.waitSeconds && !waiting) message = 'You can try again now.';
 		var html = studentHtml(p);
-		html += '<p class="lead" id="pin-help">Type your 4\u2011digit PIN.</p>';
+		var lead = s.own === 'unlock' ? 'Type your PIN to turn it off.' : s.own === 'change' ? 'Type the PIN you have now. Then you choose a new one.' : 'Type your PIN.';
+		html += '<p class="lead" id="pin-help">' + lead + '</p>';
 		html +=
 			'<div class="pin-box"><label class="field-label label" for="pin-input">PIN</label>' + pinField('pin-input', waiting, 'pin-help pin-error') +
 			'<p class="field-error" id="pin-error" aria-live="polite">' + esc(glue(message)) + '</p></div>';
 		html += '<div class="connect-actions">';
 		html += pickerKey({ action: 'forgotPin', key: 'pin-forgot', profileId: s.profileId, primary: waiting, html: 'Forgot your PIN?', tip: tipText('forgotPin') });
-		html += pickerKey({ action: 'cancelPicker', key: 'pin-back', glyph: 'chev-left', html: 'Back', tip: tipText('pickerBack') });
+		html += pickerKey({ action: 'cancelPicker', key: 'pin-back', glyph: 'chev-left', html: 'Back', tip: tipText(s.own ? 'ownBack' : 'pickerBack') });
 		html += '</div>';
 		return html;
 	}
@@ -1330,7 +1369,11 @@
 		var p = profileOf(v, s.profileId);
 		var html = studentHtml(p);
 		html +=
-			'<p class="lead" id="newpin-help">Choose a 4\u2011digit PIN. You type it each time you pick your name on this computer, so pick one your classmates can\'t guess.</p>';
+			'<p class="lead" id="newpin-help">' +
+			(s.own === 'change'
+				? 'Choose a new 4\u2011digit PIN. Pick one your classmates can\'t guess.'
+				: 'Choose a 4\u2011digit PIN. You type it each time you pick your name on this computer, so pick one your classmates can\'t guess.') +
+			'</p>';
 		html += '<div class="pin-pair">';
 		html += '<div class="pin-box"><label class="field-label label" for="pin-new-1">New PIN</label>' + pinField('pin-new-1', false, 'newpin-help pin-error') + '</div>';
 		html += '<div class="pin-box"><label class="field-label label" for="pin-new-2">Type it again</label>' + pinField('pin-new-2', false, 'newpin-help pin-error') + '</div>';
@@ -1338,8 +1381,22 @@
 		html +=
 			'<p class="field-error pin-error" id="pin-error" aria-live="polite">' +
 			esc(pickerUi.mismatch ? 'Those PINs don\'t match. Type your new PIN again.' : s.message || '') + '</p>';
-		html += '<div class="connect-actions">' + pickerKey({ action: 'cancelPicker', key: 'newpin-back', glyph: 'chev-left', html: 'Back', tip: tipText('pickerBack') }) + '</div>';
+		html += '<div class="connect-actions">' + pickerKey({ action: 'cancelPicker', key: 'newpin-back', glyph: 'chev-left', html: 'Back', tip: tipText(s.own ? 'ownBack' : 'pickerBack') }) + '</div>';
+		if (s.own === 'lock') html += '<p class="connect-foot">Forget it later? Click Forgot your PIN and sign in with Google.</p>';
 		return html;
+	}
+
+	/** Right after a student picks their name, once: a quiet offer to add a PIN to it
+	 *  (PROFILES.md G12). Not now keeps going; nothing changes. */
+	function offerPinStepHtml(v, s) {
+		var p = profileOf(v, s.profileId);
+		var html = studentHtml(p);
+		html += '<p class="lead">Others use this computer too. Add a PIN, and only you can pick your name.</p>';
+		html += '<div class="connect-actions">';
+		html += pickerKey({ action: 'ownPin', key: 'offer-add', choice: 'lock', primary: true, glyph: 'key', html: 'Add a PIN', tip: tipText('offerAdd') });
+		html += pickerKey({ action: 'cancelPicker', key: 'offer-skip', html: 'Not now', tip: tipText('offerSkip') });
+		html += '</div>';
+		return html + '<p class="connect-foot">You can add or remove it later in Settings.</p>';
 	}
 
 	/** The sign-in in the browser goes the way Connect's does. The browser may still be
@@ -1355,7 +1412,7 @@
 		html += step(3, current, v.profiles.pinsRequired ? 'Come back here and choose your 4\u2011digit PIN.' : 'Come back here. Your files show up by themselves.');
 		html += '</ol>';
 		if (failed) html += lcdPlate('bad', 'Sign-in didn\'t finish', s.message || 'Check that you\'re online, then try again.', false);
-		else html += lcdPlate('look', 'Waiting for Google', 'Finish signing in in your browser. This window updates by itself.', true);
+		else html += lcdPlate('wait', 'Waiting for Google', 'Finish signing in in your browser. This window updates by itself.', true);
 		html += '<div class="connect-actions">';
 		if (failed) {
 			html += pickerKey({ action: 'addProfile', key: 'add-retry', primary: true, html: 'Try again', tip: tipText('addAgain') });
@@ -1372,7 +1429,7 @@
 		var waiting = s.connectPhase === 'waitingForBrowser';
 		var failed = s.connectPhase === 'failed';
 		var html = studentHtml(p);
-		if (waiting) html += lcdPlate('look', 'Waiting for Google', (s.message ? s.message + ' ' : '') + 'This window shows each step as it happens.', true);
+		if (waiting) html += lcdPlate('wait', 'Waiting for Google', (s.message ? s.message + ' ' : '') + 'This window shows each step as it happens.', true);
 		else if (failed) html += lcdPlate('bad', 'Sign-in didn\'t finish', s.message || 'Check that you\'re online, then try again.', false);
 		else html += '<p class="lead">' + esc(glue(s.message || 'Sign in with your school Google account once more.')) + '</p>';
 		html += '<p class="connect-where">' + NOT_YOU + '</p>';
@@ -1512,6 +1569,9 @@
 			case 'pinsRequired':
 				act('setPinsRequired', { on: !ui.view.profiles.pinsRequired }, { key: from });
 				return true;
+			case 'ownPin':
+				act('ownPin', { step: el.getAttribute('data-choice') }, { key: from });
+				return true;
 			case 'askRemoveProfile':
 				var p = profileOf(ui.view, id);
 				if (p) openAsk('removeProfile', { id: p.id, name: p.name, current: p.current, waiting: p.waiting }, from);
@@ -1551,10 +1611,13 @@
 			) +
 			'</p>';
 
+		if (now) html += ownPinSettingHtml(pr, now);
+
 		html += '<h4 class="label student-label" id="set-students-label">People on this computer</h4>';
 		html += '<ul class="list-well student-list" aria-labelledby="set-students-label">';
 		pr.profiles.forEach(function (p) {
 			var line = p.current ? 'Using Armory now' : p.waiting ? 'Has ' + p.waiting + ' waiting here' : p.lastUsedAt ? 'Last here ' + ago(p.lastUsedAt) : 'Not here yet';
+			if (p.locked) line += ' · Needs a PIN';
 			html +=
 				'<li class="student-row">' + faceHtml(p, 'big') +
 				'<span class="student-words"><span class="student-name">' + esc(p.name) + '</span><span class="student-line">' + esc(glue(p.email + ' · ' + line)) + '</span></span>' +
@@ -1567,6 +1630,32 @@
 		html += '</ul>';
 		html += '<p class="setting-help">Removing someone forgets their sign-in and PIN on this computer. No files are deleted.</p>';
 		return html + '</section>';
+	}
+
+	/** Settings > Shared computer: the student in use's own PIN (PROFILES.md G11 to G14). Any
+	 *  student may protect their own name, whatever the computer asks. */
+	function ownPinSettingHtml(pr, me) {
+		var on = !!me.locked;
+		var html = '<div class="setting-line"><p class="setting-name" id="set-ownpin-name">Protect my name with a PIN</p>';
+		html +=
+			'<button class="switch" type="button" data-action="ownPin" data-choice="' + (on ? 'unlock' : 'lock') + '" data-key="set-ownpin" aria-pressed="' + on + '" aria-labelledby="set-ownpin-name set-ownpin-word"' +
+			busyAttrs('set-ownpin') + tipAttr('ownPinSwitch', { on: on }) + '>' +
+			'<span class="ts-glyph" aria-hidden="true"></span><span class="ts-word" id="set-ownpin-word">' + (on ? 'On' : 'Off') + '</span></button></div>';
+		html +=
+			'<p class="setting-help">' +
+			esc(
+				on
+					? 'Only you can pick your name here. You type your PIN each time. Forget it? Click Forgot your PIN and sign in with Google.'
+					: pr.pinsRequired
+						? 'This computer asks everyone for a PIN now. Turn this on to keep yours if a mentor turns that off.'
+						: 'Anyone here can pick your name now. Turn this on, and your name asks for your own 4-digit PIN.'
+			) +
+			'</p>';
+		if (on || (pr.pinsRequired && me.hasPin))
+			html +=
+				'<div class="setting-actions"><button class="key" type="button" data-action="ownPin" data-choice="change" data-key="set-ownpin-change"' + busyAttrs('set-ownpin-change') + tipAttr('ownPinChange') + '>' +
+				icon('key') + '<span>Change my PIN</span></button></div>';
+		return html;
 	}
 
 	/** The account card on a shared computer: who is using Armory, and Switch student in
@@ -2331,6 +2420,47 @@
 		);
 	}
 
+	/** A part's or assembly's 3D preview address (the shape the SolidWorks link kept after its last
+	 *  save), or null. The same version as its picture, so a newer save asks again. */
+	function meshAddress(r) {
+		if (tutorial && tutorial.practice()) return null;
+		if (!THUMBS || !r || !r.path || r.status === 'notOnThisComputer') return null;
+		var k = kindOf(r.name || r.path);
+		if (k !== 'part' && k !== 'asm') return null;
+		return (
+			PICTURES + '/mesh/' + String(r.path).split('/').map(encodeURIComponent).join('/') +
+			'?v=' + encodeURIComponent((r.updatedAt || '') + (r.changed || r.status === 'changed' ? '-' + (r.status || '') : ''))
+		);
+	}
+
+	/** The shape at a 3D preview address, asked for once: null when there is none, it doesn't
+	 *  decode, or this window can't draw it. The flat picture stays either way. */
+	function loadMesh(url) {
+		if (!url || !window.ArmoryViewer3D || !window.ArmoryViewer3D.supported()) return Promise.resolve(null);
+		if (!meshes[url])
+			meshes[url] = fetch(url, { cache: 'force-cache' })
+				.then(function (r) { return r.ok ? r.arrayBuffer() : null; })
+				.then(function (b) { return b ? window.ArmoryViewer3D.decode(b) : null; })
+				.then(function (m) { if (m) meshesHere[url] = true; return m; })
+				.catch(function () { return null; });
+		return meshes[url];
+	}
+
+	/** Once its shape is here, every file page picture of that address wears the 3D mark (the
+	 *  page may have been drawn again while it came). */
+	function markMesh(url) {
+		loadMesh(url).then(function (mesh) {
+			if (!mesh) return;
+			document.querySelectorAll('.detail-thumb[data-mesh]').forEach(function (holder) {
+				if (holder.getAttribute('data-mesh') !== url) return;
+				holder.setAttribute('data-has3d', 'true');
+				holder.setAttribute('aria-label', 'See a bigger picture of ' + leaf(holder.getAttribute('data-path')) + ', or turn it in 3D');
+				var tip = tipText('expandPicture3d');
+				if (tip) holder.setAttribute('data-tip', tip);
+			});
+		});
+	}
+
 	/** Windows had no picture for this address a moment ago: not asked for again for a minute. */
 	function thumbMissing(url) {
 		var at = thumbsMissing[url];
@@ -3068,11 +3198,17 @@
 		html += '<div class="detail-grid">';
 
 		html += '<div class="detail-side">';
-		var detailThumb = thumbAddress(findRow(d.fileId) ? findRow(d.fileId).row : d);
-		// 0.6.1: the picture is a key: it opens a bigger picture of the file.
+		var detailRow = findRow(d.fileId) ? findRow(d.fileId).row : d;
+		var detailThumb = thumbAddress(detailRow);
+		var detailMesh = meshAddress(detailRow);
+		// 0.6.1: the picture is a key: it opens a bigger picture of the file. A part or assembly
+		// with a 3D preview wears a 3D mark, and its bigger picture can turn.
 		if (detailThumb && !thumbMissing(detailThumb))
 			html += '<button class="detail-thumb" type="button" data-action="expandPicture" data-key="d-picture" data-path="' + esc(d.path) + '"' + (thumbsLoaded[detailThumb] ? ' data-thumb="on"' : '') +
-				' aria-label="' + esc('See a bigger picture of ' + leaf(d.path)) + '"' + tipAttr('expandPicture') + '>' + thumbImg(detailThumb, true) + '</button>';
+				(detailMesh ? ' data-mesh="' + esc(detailMesh) + '"' : '') + (meshesHere[detailMesh] ? ' data-has3d="true"' : '') +
+				' aria-label="' + esc('See a bigger picture of ' + leaf(d.path) + (meshesHere[detailMesh] ? ', or turn it in 3D' : '')) + '"' +
+				tipAttr(meshesHere[detailMesh] ? 'expandPicture3d' : 'expandPicture') + '>' + thumbImg(detailThumb, true) +
+				'<span class="detail-3d" aria-hidden="true">3D</span></button>';
 		html += '<section class="display" data-tone="' + w.tone + '" aria-labelledby="holder-line">';
 		html += '<p class="screen lcd"><span>' + esc(w.readout) + '</span></p>';
 		html += '<h2 class="holder-line" id="holder-line">' + esc(glue(w.line)) + '</h2>';
@@ -3415,13 +3551,83 @@
 		);
 	}
 
+	/** The bigger picture's 3D key appears once the shape has arrived. A student who last
+	 *  chose 3D sees it turning at once. */
+	function offer3d(url) {
+		if (!url) return;
+		loadMesh(url).then(function (mesh) {
+			var modes = ask.querySelector('.picture-modes');
+			if (!mesh || !modes || !ui.ask || ui.ask.kind !== 'picture' || ui.ask.ctx.mesh !== url) return;
+			ui.ask.mesh = mesh;
+			modes.hidden = false;
+			var simplified = ask.querySelector('.picture-simplified');
+			if (simplified) simplified.hidden = !mesh.truncated;
+			if (store('armory.picture.mode') === '3d') showPicture3d(true);
+		});
+	}
+
+	function showPicture3d(on) {
+		var canvas = ask.querySelector('.picture-3d');
+		var img = ask.querySelector('.picture-large-img');
+		var hint = ask.querySelector('.picture-hint');
+		if (!canvas || !img || !ui.ask || !ui.ask.mesh) return;
+		if (on && !picture3d) {
+			try {
+				canvas.hidden = false;
+				picture3d = window.ArmoryViewer3D.create(canvas, ui.ask.mesh);
+			} catch (e) {
+				// This window can't draw it after all: the picture stays, the key goes.
+				canvas.hidden = true;
+				var modes = ask.querySelector('.picture-modes');
+				if (modes) modes.hidden = true;
+				return;
+			}
+		}
+		canvas.hidden = !on;
+		img.hidden = on;
+		if (hint) hint.hidden = !on;
+		ask.querySelectorAll('[data-action="pictureMode"]').forEach(function (b) {
+			b.setAttribute('aria-pressed', String((b.getAttribute('data-value') === '3d') === on));
+		});
+		store('armory.picture.mode', on ? '3d' : 'flat');
+		if (on) canvas.focus({ preventScroll: true });
+	}
+
+	function closePicture3d() {
+		if (picture3d) picture3d.dispose();
+		picture3d = null;
+	}
+
+	/** One remembered choice on this computer; null when storage is off. */
+	function store(key, value) {
+		try {
+			if (value === undefined) return localStorage.getItem(key);
+			localStorage.setItem(key, value);
+		} catch (e) {
+			/* storage off: nothing remembered */
+		}
+		return null;
+	}
+
 	/** 0.6.1: a file's picture, bigger. The host makes it at its large size; while it comes, or
 	 *  when there is none that big, the small one shows in its place. */
 	function pictureHtml(c) {
 		return (
 			titleBar('h2', c.name, ' id="ask-title"') +
 			'<div class="ask-body">' +
-			'<div class="picture-large"><img class="picture-large-img" src="' + esc(c.small + '&size=large') + '" data-small="' + esc(c.small) + '" alt="' + esc('Picture of ' + c.name) + '" draggable="false"></div>' +
+			// Shown only once its 3D preview has arrived and this window can draw it.
+			(c.mesh
+				? '<div class="segmented picture-modes" role="group" aria-label="How to show it" hidden>' +
+					'<button class="pad seg seg-plain" type="button" data-action="pictureMode" data-value="flat" data-key="ask-flat" aria-pressed="true"' + tipAttr('pictureFlat') + '><span class="seg-words"><span class="seg-name">Picture</span></span></button>' +
+					'<button class="pad seg seg-plain" type="button" data-action="pictureMode" data-value="3d" data-key="ask-3d" aria-pressed="false"' + tipAttr('picture3d') + '><span class="seg-words"><span class="seg-name">3D</span></span></button>' +
+					'</div>'
+				: '') +
+			'<div class="picture-large"><img class="picture-large-img" src="' + esc(c.small + '&size=large') + '" data-small="' + esc(c.small) + '" alt="' + esc('Picture of ' + c.name) + '" draggable="false">' +
+			(c.mesh
+				? '<canvas class="picture-3d" tabindex="0" role="img" hidden aria-label="' + esc('3D view of ' + c.name + '. Drag or use the arrow keys to turn it, scroll or use plus and minus to zoom, and double-click or press 0 to fit it.') + '"></canvas>'
+				: '') +
+			'</div>' +
+			(c.mesh ? '<p class="picture-hint" hidden>Drag to turn it. Scroll to zoom. Double-click to fit it.<span class="picture-simplified" hidden> Simplified to draw fast.</span></p>' : '') +
 			'<div class="ask-keys">' +
 			'<button class="key primary" type="button" data-action="askCancel" data-key="ask-cancel" data-ask-first="true"' + tipAttr('closePicture') + '>Close</button>' +
 			'</div></div>'
@@ -5261,7 +5467,13 @@
 				break;
 			case 'expandPicture':
 				var small = el.querySelector('img.thumb');
-				if (small) openAsk('picture', { name: leaf(path), small: small.getAttribute('src') }, from);
+				if (small) {
+					openAsk('picture', { name: leaf(path), small: small.getAttribute('src'), mesh: el.getAttribute('data-mesh') }, from);
+					offer3d(el.getAttribute('data-mesh'));
+				}
+				break;
+			case 'pictureMode':
+				showPicture3d(el.getAttribute('data-value') === '3d');
 				break;
 			case 'folderCheckIn':
 				var here = browserPlace();
@@ -5536,6 +5748,10 @@
 			if (!img || !img.classList || !img.classList.contains('thumb')) return;
 			thumbsLoaded[img.getAttribute('src')] = true;
 			if (img.parentNode) img.parentNode.setAttribute('data-thumb', 'on');
+			// A part or assembly whose 3D preview is here wears the 3D mark on its file page.
+			var holder = img.parentNode;
+			if (holder && holder.classList.contains('detail-thumb') && holder.getAttribute('data-mesh'))
+				markMesh(holder.getAttribute('data-mesh'));
 		},
 		true
 	);
@@ -5572,6 +5788,7 @@
 		if (k) k.focus();
 	});
 	ask.addEventListener('close', function () {
+		closePicture3d();
 		var from = ui.ask && ui.ask.returnKey ? document.querySelector('[data-key="' + sel(ui.ask.returnKey) + '"]') : null;
 		ui.ask = null;
 		if (from) from.focus({ preventScroll: true });
@@ -5743,6 +5960,24 @@
 		goFolder(hit ? hit.folder.path : parts.slice(1).join('/'), null);
 	}
 
+	/** Open in Armory on a project's page on ideabosco.com (0.6.7): Team files at that project's
+	 *  top folder, the same place picking the project on Home goes. A question the student is
+	 *  answering stays where it is; a project this view doesn't have changes nothing. */
+	function revealProject(projectId) {
+		if (!ui.view || ui.view.connection !== 'signedIn' || ask.open) return;
+		var id = String(projectId || '').toLowerCase();
+		var pi = null;
+		Object.keys(ui.index.projects).some(function (k) {
+			if (k.toLowerCase() === id) pi = ui.index.projects[k];
+			return !!pi;
+		});
+		if (!pi) return;
+		if (sheet.open) sheet.close();
+		if (ui.screen !== 'home') back();
+		ui.projectId = pi.project.id;
+		goFolder('', null);
+	}
+
 	/** A view as JSON without its settings and theme, and as JSON of only them. */
 	function viewKeys(v) {
 		var rest = {};
@@ -5866,6 +6101,8 @@
 			noticeItemsRead(message);
 		} else if (message.type === 'reveal') {
 			reveal(message.path);
+		} else if (message.type === 'revealProject') {
+			revealProject(message.projectId);
 		}
 	}
 	function studentKey(v) {

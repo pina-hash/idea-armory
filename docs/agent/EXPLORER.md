@@ -596,6 +596,16 @@ downloaded yet shows its page and says to try again; signed out, the window open
 The website cannot see whether Armory is installed: its page says plainly that Open needs Armory
 on this computer, with the download link, when the browser stays on the page after the click.
 
+**Open a project from the website** (0.6.7, asked 2026-12-05). A project's Files page on
+ideabosco.com (`/armory/<project>`) carries Open in IDEA Armory, a link to exactly
+`idea-armory:project?p=<project id>` (`ProtocolLink.TryParseProject`): the project's uuid with its
+dashes, any case, one trailing slash let go, nothing else, at most 80 characters. It only shows:
+the running Armory opens its window on Team files at that project's top folder
+(`IShellSurface.RevealProject`, the page's `revealProject`). It downloads, checks out and opens
+nothing. A project this Armory doesn't sync for whoever is signed in opens the window and says so
+(`ShellWords.ProjectNotHere`); signed out, the window opens on Connect; while a shared computer's
+picker shows, it asks the student to pick their name first.
+
 **Tokens** (`ToastTokens`, in memory only): each stands for one action (`checkout`, `show`,
 `savein` or `keeplocal`) on
 the vault paths of one notification, answers once and only for 30 minutes, and at most 200 live

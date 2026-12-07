@@ -168,7 +168,9 @@ A pass has four phases. A, B and D run one step at a time; C moves files several
    folder changed or a minute went by, `armory_project_files` (every write emits a change, so a
    quiet feed means the files as last read are still the files). A `lock_broken` change
    naming this computer records the obligation to keep its bytes; a `file_revived` change
-   records when the file was revived (File detail marks the version that followed). Every
+   records when the file was revived (File detail marks the version that followed). A window
+   action a moment after a read of every project goes on from it and reads only what its own
+   files need (0.6.7, "A click goes first"). Every
    tracked file's live check out is remembered in its state (`FileState.Holder`), so the
    window says who has it while offline, even after a restart. A check out that this
    computer itself takes or lets go of is known at once (`KnowLock`), never only at the next
@@ -1611,6 +1613,59 @@ message in between says files are downloading; one stalled download of 200 does 
 other 199; a long download says it finished once, at the end; pausing says how far it got; a
 downloaded file is not read again by the next scan; a save already kept never moves again. Each
 of these fails on 0.3.3's engine before the queue (checked by running them against it).
+
+### A click goes first (0.6.7)
+
+Field incident on 0.6.6: a fresh student computer right after its first sign-in, 1,600 files still
+downloading, waited 12.9 seconds for Check out on one file. The loop pass gave way in about 25 ms,
+but the action then read the whole server again (the project list in 1.9 s, five change feeds and a
+file list, about 5.1 s) though the loop had read it 11 ms before, downloaded the 56 KB newest
+version in 7.4 s beside four large background downloads sharing the link, and took its lock in
+176 ms. Research and the decisions it drove: [research/responsive-actions-2026-12.md](research/responsive-actions-2026-12.md).
+Code: `SyncEngine.Responsive.cs`.
+
+- **An action's pass goes on from the last read.** Within `EngineOptions.ActionReusesReadFor`
+  (5 s) of a read that read every project (`ReadEverything`, never a read that itself went on
+  from another), for the same person and with no project list asked for since (`ListAgain`, a
+  "not a member" answer), a window action's read of the server (`RefreshAsync`, `ReusableRead`)
+  takes the project list it has and reads a project only when it must (`MustRead`): the action's
+  files are in it (`ScopeProjects`: by record, server id or folder; a path it cannot place makes
+  every project count), or this computer wrote there, a write needs it read again
+  (`projectsWritten`, `staleProjects`) or its files are not known. A project the action's files
+  are in always has its change feed read (one call) and its files read only when the feed moved,
+  as in every read: every write emits a change, so a version shared a moment before the click is
+  always seen and a check out never takes the lock over a copy that is behind (the lock call does
+  not compare versions; `CheckOutTests.A_check_out_brings_the_copy_up_to_date_...` holds this
+  across a reuse). Every other project is as last read.
+  The pass's second read after its own writes reads only the projects it touches or wrote to.
+  `serverReused` in the flight recorder.
+- **Its downloads go first.** A window action's own units (`RunFirstAsync`, every unit of an
+  action's pass) and Put back download through the `PriorityLane`; while one runs, every other
+  download (the loop's carried units) writes through a `HeldStream` that waits before each write,
+  so it stops reading from the network and the link is the action's. A hold lasts at most 20 s at
+  a time and never more than half `BlobClient.StallAfter`, so a held download is never taken for a
+  stalled one; the stall clock starts again after each write. No background unit starts while an
+  action waits for or holds the gate (as before: phase C and `Feed` give way, `StopFeeding`).
+  Uploads are not held (they use the other direction of the link).
+- **The window says what the click waits for.** A first download's transfer (`ActivityTracker.Start`
+  with `first`) makes the activity's line "Getting Plate.SLDPRT: 12 KB of 56 KB" until it ends,
+  raised at once, and one running line "Getting Plate.SLDPRT first (56 KB), ahead of other
+  downloads". The page shows `activity.line` as the status line already (wwwroot/app.js).
+
+`ActionFirstTests` holds it on a streamed shared link (`StreamedLink`: bodies take turns on a
+1 MB/s link as they are read, so a body that stops reading leaves its share to the others, as TCP
+does): with four large downloads holding all four lanes, a check out of a file whose copy is behind
+reads no project list or file list and one change feed, its 256 KB comes down in about 0.26 s while the
+background downloads move no bytes (1.23 s and 983,040 background bytes without the hold), the line
+names the file, and the large downloads then finish. A version shared a moment after the loop's
+read is still brought down before the lock, and a check out after the window reads the project list
+again. `StateAndActivityTests` holds the line and the hold's limit.
+
+The host's pick (docs/agent/PROFILES.md, F8 and G6 unchanged) answers once the last person's
+engine has run its last pass and stopped for good and the next person is in use; their runtime is
+made and started after the answer under the lifecycle gate (`AgentHost.SwitchSettled`), and the
+window says "Getting Armory ready for Alex." until the engine's own lines take over
+(`LabComputerTests.A_pick_answers_before_the_next_persons_slow_start_...`).
 
 ## Stopping for good, and a folder's owner (0.3.3)
 

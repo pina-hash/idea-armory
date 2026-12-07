@@ -504,6 +504,23 @@
 	--brand-plate-hero: var(--brand-plate);
 }
 
+/* 3D PREVIEW LIGHTS (Armory). The viewer (viewer3d.js) reads these four: the part's own
+   finish, the sky and ground of its studio fill, and the rim light on its silhouette. Steel on
+   the dark plate; a cooler, deeper steel on Space White so the part never melts into the paper.
+   Colors only. */
+:root {
+	--viewer-model: #a9b4b0;
+	--viewer-sky: #e7eae8;
+	--viewer-ground: #3a4440;
+	--viewer-rim: #5abda8;
+}
+:root[data-theme='spaceWhite'] {
+	--viewer-model: #7d8a87;
+	--viewer-sky: #ffffff;
+	--viewer-ground: #56625e;
+	--viewer-rim: #2b6a5d;
+}
+
 /* LAMP AND READOUT COLORS (Armory extension of plate.css 561-563's rule: a lamp is a
    light, not a word, so a lamp keeps IDEA's own hue in every theme). The red lamp is not
    in idea-app; it is colors.css's IDEA --crimson, declared once here, theme-independent.
@@ -2426,6 +2443,63 @@ dialog.housing.ask.ask-picture {
 	height: 100%;
 	object-fit: contain;
 	border-radius: var(--plate-r-small);
+}
+/* The 3D view takes the bigger picture's place; it draws on demand, never in a loop. */
+.picture-large {
+	position: relative;
+}
+.picture-3d {
+	display: block;
+	width: 100%;
+	height: 100%;
+	cursor: grab;
+	touch-action: none;
+	border-radius: var(--plate-r-small);
+}
+.picture-3d:active {
+	cursor: grabbing;
+}
+.picture-3d:focus-visible {
+	outline: 2px solid var(--focus-ring);
+	outline-offset: 2px;
+}
+.picture-3d[hidden],
+.picture-large-img[hidden] {
+	display: none;
+}
+.segmented.picture-modes {
+	grid-template-columns: repeat(2, minmax(0, 8rem));
+	justify-content: start;
+	margin-bottom: var(--space-2);
+}
+.picture-modes[hidden] {
+	display: none;
+}
+.picture-hint {
+	margin: var(--space-2) 0 0;
+	color: var(--plate-ink-2);
+}
+.picture-hint[hidden],
+.picture-simplified[hidden] {
+	display: none;
+}
+/* A part or assembly with a 3D preview: a small mark on its picture. */
+.detail-3d {
+	display: none;
+	position: absolute;
+	right: 6px;
+	bottom: 6px;
+	padding: 1px 6px;
+	font-family: var(--font-mono);
+	font-size: var(--plate-label-size);
+	letter-spacing: var(--plate-label-track);
+	color: var(--plate-ink);
+	background-color: var(--plate-list-face);
+	border: 1px solid var(--plate-hair);
+	border-radius: var(--plate-r-small);
+}
+.detail-thumb[data-has3d='true'] .detail-3d {
+	display: block;
 }
 /* Managed lab pictures carry opaque paper and ink, legible in either Armory theme. */
 .thumb-slot[data-thumb='on'],
@@ -4545,9 +4619,12 @@ body[data-screen='picker'] .screen-root {
 }
 .picker-tiles {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+	/* Tiles of one size, centered: a lone Add a student (nobody yet) or a last tile on a row
+	   of its own sits under the middle, never stranded at the left (first-run-2026-12). */
+	grid-template-columns: repeat(auto-fit, minmax(9.25rem, 10rem));
+	justify-content: center;
 	gap: var(--space-4);
-	width: min(100%, 48rem);
+	width: min(100%, 61rem);
 	margin: var(--space-2) 0 0;
 	padding: 3px;
 	list-style: none;
@@ -4631,6 +4708,13 @@ body[data-screen='picker'] .screen-root {
 	text-wrap: pretty;
 	overflow-wrap: anywhere;
 }
+/* A name its owner protected with a PIN: a small key before "Needs a PIN". */
+.tile-line > .tile-key {
+	width: 14px;
+	height: 14px;
+	margin-right: 0.3rem;
+	vertical-align: -2px;
+}
 /* The student a step is for: their picture, name and address in one line. */
 .picker-who {
 	display: inline-flex;
@@ -4712,6 +4796,11 @@ body[data-screen='picker'] .screen-root {
 }
 .setting .setting-line .switch {
 	justify-self: auto;
+}
+.setting-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--space-3);
 }
 .shared-now {
 	margin: var(--space-1) 0;
