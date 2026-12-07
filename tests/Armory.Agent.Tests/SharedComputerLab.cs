@@ -255,6 +255,11 @@ internal sealed class Lab : IAsyncDisposable
     // A runtime that can't be made yet (another Windows user's Armory holds the folder): the
     // exception to throw for the next runtimes of a folder, until it answers null.
     public Func<string, Exception?>? RuntimeRefusal { get; set; }
+    // 0.6.7: a runtime that takes this long to make (a slow first look over a large folder), and
+    // for each runtime made, whether every engine made before it had stopped for good by then.
+    public TimeSpan RuntimeDelay { get; set; }
+    public List<bool> EarlierStoppedAtMake { get; } = [];
+    private readonly List<SyncEngine> enginesMade = [];
 
     public LabFolder Folder(string root)
     {
@@ -269,6 +274,8 @@ internal sealed class Lab : IAsyncDisposable
     private VaultRuntime MakeRuntime(string root, ProfileClients clients)
     {
         if (RuntimeRefusal?.Invoke(root) is { } refused) throw refused;
+        lock (enginesMade) EarlierStoppedAtMake.Add(enginesMade.All(e => e.IsStopping));
+        if (RuntimeDelay > TimeSpan.Zero) Thread.Sleep(RuntimeDelay);
         var folder = Folder(root);
         var closing = new Closing("the runtime made for " + (clients.Sessions.Current?.Email ?? "nobody") + " in " + root + " (" + (++RuntimesMade) + ")", Violations);
         var files = new GuardedFiles(folder.Disk, closing);
@@ -285,6 +292,7 @@ internal sealed class Lab : IAsyncDisposable
                 Files = files, Journal = new GuardedJournal(folder.Journal, closing), Snapshots = new GuardedSnapshots(folder.Snapshots, closing),
                 State = new GuardedState(folder.State, closing), Sessions = clients.Sessions, Api = clients.Api, Blobs = clients.Blobs, Clock = Clock,
             });
+        lock (enginesMade) enginesMade.Add(engine);
         return new VaultRuntime(root, files, engine, closing);
     }
 

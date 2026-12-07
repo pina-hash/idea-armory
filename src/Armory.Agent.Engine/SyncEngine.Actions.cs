@@ -122,11 +122,18 @@ public sealed partial class SyncEngine
         var ownership = DesiredOwnership(st, OwnershipOf(remote.Lock), IsOpenNow(path));
         var readOnly = CheckoutRules.IsReadOnlyOnDisk(ownership);
         var staging = fs.CreateStaging(out var stagingName);
-        var transfer = activity.Start(Directions.Download, st.Path, current.Bytes);
+        // A window action's own download goes first: background downloads hold while it runs
+        // (SyncEngine.Responsive.cs), and the window says how far it got.
+        var first = firstStates.Contains(st);
+        var transfer = activity.Start(Directions.Download, st.Path, current.Bytes, first);
+        var lane = first ? priority.Enter() : null;
+        // The window hears at once what the click waits for, not only at the next tick.
+        if (first) RaiseActivity(now: true);
         var arrived = false;
         try
         {
-            await deps.Blobs.DownloadAsync(project.Id, current.Hash, current.Bytes, staging, ct, transfer);
+            try { await deps.Blobs.DownloadAsync(project.Id, current.Hash, current.Bytes, DownloadTarget(staging, first), ct, transfer); }
+            finally { lane?.Dispose(); }
             staging.Position = 0;
             // A carried download is put in place only once a scan in progress is taken in.
             await AfterScanAsync(ct);

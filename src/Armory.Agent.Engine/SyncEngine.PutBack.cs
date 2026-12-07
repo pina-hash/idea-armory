@@ -117,7 +117,10 @@ public sealed partial class SyncEngine
     private async Task<ActionResult> PutBackAsync(FileState st, ProjectState project, VaultPath disk, string? expected, RemoteHistoryEntry kept, string name, CancellationToken ct)
     {
         var staging = fs.CreateStaging(out var stagingName);
-        var transfer = activity.Start(Directions.Download, st.Path, kept.Bytes);
+        // A window action: this download goes first (SyncEngine.Responsive.cs).
+        var transfer = activity.Start(Directions.Download, st.Path, kept.Bytes, first: true);
+        var lane = priority.Enter();
+        RaiseActivity(now: true);
         var arrived = false;
         try
         {
@@ -140,6 +143,7 @@ public sealed partial class SyncEngine
         }
         finally
         {
+            lane.Dispose();
             if (arrived) activity.Finish(transfer);
             else activity.Fail(transfer);
             await staging.DisposeAsync();

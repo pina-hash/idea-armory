@@ -70,6 +70,10 @@ internal sealed class LatencyHandler(LatencyProfile profile, int sitePort, int r
     // A test watching file storage: told when each storage request starts (true) and when it
     // ends, answered or not (false), so it can see when no transfer was running at all.
     public Action<HttpRequestMessage, bool>? StorageWatch { get; set; }
+    // A link download bodies share as they stream (0.6.7): when set, a download's body is paced
+    // chunk by chunk as it is read, instead of paid for before the answer, so a download that
+    // stops reading leaves its share of the link to the others (as TCP does).
+    public StreamedLink? Streamed { get; set; }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -86,6 +90,11 @@ internal sealed class LatencyHandler(LatencyProfile profile, int sitePort, int r
                 var sent = request.Content?.Headers.ContentLength ?? 0;
                 await Task.Delay(Profile.StorageRoundTrip + Body(sent) + (StorageDelay?.Invoke(request) ?? TimeSpan.Zero), cancellationToken);
                 var response = await base.SendAsync(request, cancellationToken);
+                if (Streamed is { } streamed && request.Method == HttpMethod.Get && response.IsSuccessStatusCode)
+                {
+                    response.Content = await streamed.PaceAsync(response.Content, uri.AbsolutePath, cancellationToken);
+                    return response;
+                }
                 var received = request.Method == HttpMethod.Get && response.IsSuccessStatusCode ? response.Content.Headers.ContentLength ?? 0 : 0;
                 if (received > 0) await Task.Delay(Body(received), cancellationToken);
                 Interlocked.Add(ref storageBytes, sent + received);
@@ -114,5 +123,85 @@ internal sealed class LatencyHandler(LatencyProfile profile, int sitePort, int r
         var own = bytes / profile.StorageBytesPerSecond;
         var shared = profile.LinkBytesPerSecond > 0 ? link.Reserve(bytes, profile.LinkBytesPerSecond) : 0;
         return TimeSpan.FromSeconds(Math.Max(own, shared));
+    }
+}
+
+// A link download bodies share while they stream (0.6.7, the responsiveness tests). Each read of
+// a body reserves its chunk's time on the link, in order, and waits until it is through: bodies
+// reading at once share the rate between them, and a body that stops reading takes nothing.
+// Counts each body's bytes and when they moved, by its storage path.
+internal sealed class StreamedLink(double bytesPerSecond, int chunk = 16 * 1024)
+{
+    private readonly object gate = new();
+    private readonly int chunkSize = chunk;
+    private long free;
+    private readonly List<(string Key, long At, int Bytes)> moved = [];
+
+    // The bytes of the bodies whose path matches that moved between two Stopwatch timestamps.
+    public long BytesBetween(Func<string, bool> which, long from, long to)
+    {
+        lock (gate) return moved.Where(m => m.At >= from && m.At <= to && which(m.Key)).Sum(m => (long)m.Bytes);
+    }
+
+    // The first and last moment a body's bytes moved (0 and 0: none yet).
+    public (long First, long Last) Span(Func<string, bool> which)
+    {
+        lock (gate)
+        {
+            var mine = moved.Where(m => which(m.Key)).ToList();
+            return mine.Count == 0 ? (0, 0) : (mine.Min(m => m.At), mine.Max(m => m.At));
+        }
+    }
+
+    public async Task<HttpContent> PaceAsync(HttpContent content, string key, CancellationToken ct)
+    {
+        var body = await content.ReadAsStreamAsync(ct);
+        var paced = new StreamContent(new Paced(this, body, key));
+        foreach (var header in content.Headers) paced.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        return paced;
+    }
+
+    private async Task PassAsync(string key, int bytes, CancellationToken ct)
+    {
+        double wait;
+        lock (gate)
+        {
+            var now = Stopwatch.GetTimestamp();
+            var start = Math.Max(now, free);
+            free = start + (long)(bytes / bytesPerSecond * Stopwatch.Frequency);
+            wait = (double)(free - now) / Stopwatch.Frequency;
+        }
+        if (wait > 0) await Task.Delay(TimeSpan.FromSeconds(wait), ct);
+        lock (gate) moved.Add((key, Stopwatch.GetTimestamp(), bytes));
+    }
+
+    private sealed class Paced(StreamedLink link, Stream inner, string key) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = await inner.ReadAsync(buffer[..Math.Min(buffer.Length, link.chunkSize)], cancellationToken);
+            if (read > 0) await link.PassAsync(key, read, cancellationToken);
+            return read;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
     }
 }

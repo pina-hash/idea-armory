@@ -128,7 +128,11 @@ internal sealed partial class AgentHost
         lock (profileGate) return profiles.TooNew ? null : index.Find(index.Current)?.Folder;
     }
 
-    private string NoRuntimeLine() => profiles is not null && RuntimeFolder(Settings) is null ? "Pick who is using Armory." : "Armory is starting.";
+    private string NoRuntimeLine()
+    {
+        if (profiles is not null && RuntimeFolder(Settings) is null) return "Pick who is using Armory.";
+        return Volatile.Read(ref startingFor) is { } name ? $"Getting Armory ready for {FirstOf(name)}." : "Armory is starting.";
+    }
 
     // Team status: only the student in use beats, with their own device.
     private void StartBeating()
@@ -688,10 +692,22 @@ internal sealed partial class AgentHost
 
     // ---- Switching (decision F8) -------------------------------------------------------------
 
+    // 0.6.7 (field incident on 0.6.5: a pick on a shared lab computer answered after 12.2 seconds,
+    // 6.3 of them the next person's first look over 1,688 files): the pick answers as soon as the
+    // switch is decided, the last person's engine has stopped for good (F8) after its last pass
+    // (G6), and the next person is the one in use. Their runtime is made and started after the
+    // answer, still under the lifecycle gate, so nothing else starts or stops a runtime meanwhile;
+    // the window says "Getting Armory ready for Alex." until their engine's own lines take over.
     private async Task<ActionResult> SwitchToAsync(ProfileRecord target)
     {
         await lifecycle.WaitAsync();
-        try { return await SwitchLockedAsync(target); }
+        Task? rest = null;
+        try
+        {
+            var result = await SwitchLockedAsync(target, later: true);
+            rest = Interlocked.Exchange(ref startLater, null);
+            return result;
+        }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             log.Error("profiles: the switch to " + target.Email + " failed", error);
@@ -700,6 +716,40 @@ internal sealed partial class AgentHost
         }
         finally
         {
+            if (rest is null)
+            {
+                lifecycle.Release();
+                RaiseView();
+            }
+            else
+            {
+                RaiseView();
+                Volatile.Write(ref switchSettled, FinishSwitchAsync(target, rest));
+            }
+        }
+    }
+
+    // The next person's runtime, made and started after the pick answered (MoveLockedAsync).
+    private Task? startLater;
+    private Task switchSettled = Task.CompletedTask;
+    // Who Armory is getting ready for while their runtime starts after a pick (the window's line).
+    private string? startingFor;
+
+    // Done once the last switch has started the next person's runtime (tests, and anything that
+    // must see it running).
+    internal Task SwitchSettled => Volatile.Read(ref switchSettled);
+
+    private async Task FinishSwitchAsync(ProfileRecord target, Task rest)
+    {
+        try { await rest; }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            log.Error("profiles: Armory could not start for " + target.Email, error);
+            runtimeProblem ??= "Armory couldn't start for you. Try again in a moment.";
+        }
+        finally
+        {
+            Volatile.Write(ref startingFor, null);
             lifecycle.Release();
             RaiseView();
         }
@@ -709,7 +759,8 @@ internal sealed partial class AgentHost
     // Armory folder. Nothing is asked and nothing waits for anyone: the next person's engine hands
     // the folder over by itself on its first pass, and what the last person left waiting is held
     // for them there, read-only for the next one (SyncEngine.People.cs).
-    private async Task<ActionResult> SwitchLockedAsync(ProfileRecord target)
+    // later: the next person's runtime starts after the answer (startLater), not before it.
+    private async Task<ActionResult> SwitchLockedAsync(ProfileRecord target, bool later = false)
     {
         var shared = Settings.VaultRoot;
         var running = Volatile.Read(ref runtime);
@@ -728,7 +779,7 @@ internal sealed partial class AgentHost
         RaiseView();
         // The last person's own engine sends what it can first, under their own sign-in.
         if (running is not null && from is not null && from.Id != target.Id) await FlushLockedAsync(from, running);
-        return await MoveLockedAsync(from, target, shared);
+        return await MoveLockedAsync(from, target, shared, later);
     }
 
     // One pass of the last person's engine before it stops, at most FlushPatience long: their saves
@@ -757,16 +808,36 @@ internal sealed partial class AgentHost
 
     // The last person stops (their engine for good, their heartbeat with a goodbye), what they leave
     // waiting is kept for their face on the picker, and the next person starts in the folder.
-    private async Task<ActionResult> MoveLockedAsync(ProfileRecord? from, ProfileRecord target, string folder)
+    private async Task<ActionResult> MoveLockedAsync(ProfileRecord? from, ProfileRecord target, string folder, bool later = false)
     {
         var running = Volatile.Read(ref runtime);
         if (running is not null && !await StopCurrentLockedAsync(from, running, folder)) return Parked(from);
+        // The last person's engine has stopped for good: the next person is the one in use now.
         Picked(target, folder);
         clients = ClientsOf(target.Id);
-        var started = await StartRuntimeAsync(folder);
+        // Their heartbeat and their notes go under their own account from this moment, before
+        // their runtime is up: a note written right after the pick is never sent as the last person.
         StartBeating();
         Telemetry.UseAccount(Api, Feedback, () => Sessions.Current?.Email);
         lock (profileGate) picker = new Picker(false, PickerSteps.Choose);
+        if (!later) return await StartForAsync(target, folder);
+        Volatile.Write(ref startingFor, NameOf(target));
+        runtimeProblem = null;
+        log.Info($"profiles: {target.Email} in use; Armory starts for them in {folder}");
+        startLater = StartLaterAsync(target, folder);
+        return new(true, "");
+    }
+
+    private async Task StartLaterAsync(ProfileRecord target, string folder)
+    {
+        // The pick answers first.
+        await Task.Yield();
+        await StartForAsync(target, folder);
+    }
+
+    private async Task<ActionResult> StartForAsync(ProfileRecord target, string folder)
+    {
+        var started = await StartRuntimeAsync(folder);
         log.Info($"profiles: {target.Email} in use, in {folder}");
         _ = LearnMentorAsync();
         return started ? new(true, "") : new(false, runtimeProblem ?? "Armory couldn't start for you. Try again in a moment.");

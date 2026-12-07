@@ -1,0 +1,4 @@
+- Check out, Open and Put back answer faster while lots of files are downloading: the file you clicked downloads first, and the other downloads wait for it.
+- While Armory gets the file you clicked, the status line says so: "Getting Plate.SLDPRT: 12 KB of 56 KB".
+- A click right after Armory checked for changes no longer asks the website for everything again.
+- Picking your name on a shared computer answers as soon as the last person's work is safe. Armory then gets ready for you and says so while it looks over the folder.

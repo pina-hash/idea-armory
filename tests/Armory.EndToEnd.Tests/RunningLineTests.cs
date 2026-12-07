@@ -95,7 +95,10 @@ public sealed class RunningLineTests(Xunit.Abstractions.ITestOutputHelper output
         await t.A.SyncTimesAsync(2);
         var seen = new ConcurrentQueue<ActivityView>();
         t.A.Activities += seen.Enqueue;
-        t.A.Network.RpcDelay = rpc => rpc.EndsWith("/armory_my_projects", StringComparison.Ordinal) ? TimeSpan.FromSeconds(1) : TimeSpan.Zero;
+        // 0.6.7: an action a moment after a read goes on from its project list, and still reads
+        // its own project's change feed: either one slow makes the step say what it is.
+        t.A.Network.RpcDelay = rpc => rpc.EndsWith("/armory_my_projects", StringComparison.Ordinal) || rpc.EndsWith("/armory_list_changes", StringComparison.Ordinal)
+            ? TimeSpan.FromSeconds(1) : TimeSpan.Zero;
         var answer = await t.A.Engine.RenameFolderAsync(t.Project, "Frame", "Chassis");
         Assert.True(answer.Ok, answer.Message);
         Assert.Contains(seen, a => a.Log.Any(l => l.Line == "Asking Armory what changed"));

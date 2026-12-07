@@ -192,6 +192,8 @@ internal sealed class Computer : IAsyncDisposable
     public int EngineStackBytes { get; set; }
     // A loop pass's slice (EngineOptions.PassSlice); null is the default.
     public TimeSpan? PassSlice { get; set; }
+    // How long a window action goes on from the last read of the server (EngineOptions.ActionReusesReadFor); null is the default.
+    public TimeSpan? ActionReusesReadFor { get; set; }
     // How long a loop pass may make no progress (EngineOptions.StallLimit), and how often the
     // watch looks; null is the default.
     public TimeSpan? StallLimit { get; set; }
@@ -242,6 +244,7 @@ internal sealed class Computer : IAsyncDisposable
             TransferConcurrency = TransferConcurrency ?? EngineOptions.DefaultTransferConcurrency,
             EngineStackBytes = EngineStackBytes,
             PassSlice = PassSlice ?? defaults.PassSlice,
+            ActionReusesReadFor = ActionReusesReadFor ?? defaults.ActionReusesReadFor,
             StallLimit = StallLimit ?? defaults.StallLimit,
             WatchEvery = WatchEvery ?? defaults.WatchEvery,
             ActivePollInterval = Poll ?? defaults.ActivePollInterval,

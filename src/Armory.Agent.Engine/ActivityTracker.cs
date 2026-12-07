@@ -68,9 +68,11 @@ internal sealed class ActivityTracker(TimeProvider clock)
     }
 
     // One file moving now. BlobClient reports the bytes so far (0 again if it starts over).
-    internal sealed class Transfer(ActivityTracker tracker, string direction, string path, long bytes) : IProgress<long>
+    internal sealed class Transfer(ActivityTracker tracker, string direction, string path, long bytes, bool first = false) : IProgress<long>
     {
         private long done;
+        // A window action's own download, ahead of the others (0.6.7): the window's line says how far it got.
+        internal bool First { get; } = first;
         internal string Direction { get; } = direction;
         internal string Path { get; } = path;
         internal long Bytes { get; } = bytes;
@@ -96,7 +98,10 @@ internal sealed class ActivityTracker(TimeProvider clock)
     }
 
     // A file starts moving. One the plan did not expect (a write finished after a crash) joins the totals.
-    internal Transfer Start(string direction, string path, long bytes)
+    // first: a window action's own download, which goes ahead of the others (0.6.7). Until it
+    // ends the window's line is about it ("Getting Plate.SLDPRT: 12 KB of 56 KB"), and the running
+    // lines say once that it goes first.
+    internal Transfer Start(string direction, string path, long bytes, bool first = false)
     {
         lock (gate)
         {
@@ -111,8 +116,13 @@ internal sealed class ActivityTracker(TimeProvider clock)
                 lane.FilesTotal++;
                 lane.BytesTotal += bytes;
             }
-            var transfer = new Transfer(this, direction, path, bytes);
+            var transfer = new Transfer(this, direction, path, bytes, first);
             active.Add(transfer);
+            if (first)
+            {
+                log.Enqueue((clock.GetUtcNow(), $"Getting {NameOf(path)} first ({Bytes(bytes)}), ahead of other downloads"));
+                while (log.Count > LogShown) log.Dequeue();
+            }
             Changed();
             return transfer;
         }
@@ -318,6 +328,9 @@ internal sealed class ActivityTracker(TimeProvider clock)
             // direction, while nothing moves that way.
             upload ??= checkIn ?? undo ?? takeBack;
             download ??= checkOut;
+            // A window action waiting on a download of its own: the line is about that file.
+            if (active.FirstOrDefault(t => t.First) is { } first)
+                line = $"Getting {NameOf(first.Path)}: {Bytes(first.Done)} of {Bytes(first.Bytes)}";
             var files = active.Take(ActiveShown).Select(t => new ActiveTransferView(t.Path, NameOf(t.Path), t.Direction, t.Done, t.Bytes)).ToArray();
             var since = clock.GetUtcNow() - LogFor;
             var lines = log.Where(l => l.At >= since).Select(l => new ActivityLineView(l.At.UtcDateTime.ToString("O", CultureInfo.InvariantCulture), l.Line)).ToArray();

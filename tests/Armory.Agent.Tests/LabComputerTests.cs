@@ -86,6 +86,42 @@ public sealed class LabComputerTests
         Assert.Empty(lab.Violations);
     }
 
+    // 0.6.7 (field incident on 0.6.5: a pick on a shared lab computer answered after 12.2 seconds,
+    // 6.3 of them the next person's first look over 1,688 files). The pick answers once the switch
+    // is decided and the last person's engine has stopped for good (F8); the next person's runtime
+    // is made and started after the answer, and the window says what it is doing meanwhile.
+    [PostgresFact]
+    public async Task A_pick_answers_before_the_next_persons_slow_start_and_only_after_the_last_engine_stopped_for_good()
+    {
+        await using var lab = await StartAsync(shared: true);
+        await lab.AddAsync(Alex, null);
+        await lab.UntilRunningAsync(Alex, Shared);
+        await lab.AddAsync(Jordan, null);
+        await lab.UntilRunningAsync(Jordan, Shared);
+        var made = lab.RuntimesMade;
+
+        // Alex's runtime takes 3 seconds to make (its first look over a large folder).
+        lab.RuntimeDelay = TimeSpan.FromSeconds(3);
+        var click = System.Diagnostics.Stopwatch.StartNew();
+        var picked = await lab.PickAsync(Alex);
+        click.Stop();
+        Assert.True(picked.Ok, picked.Message);
+        Assert.True(click.Elapsed < TimeSpan.FromSeconds(2), $"the pick took {click.Elapsed.TotalSeconds:F1} s");
+        // Answered: Alex is the one in use, the picker is gone, and the window says what happens now.
+        Assert.Equal(Alex, lab.InUse);
+        Assert.False(lab.Profiles.Showing);
+        Assert.Equal(Alex, lab.Host.Sessions.Current?.Email);
+        Assert.Equal("Getting Armory ready for Alex.", lab.Host.View.Sync.Line);
+        Assert.False(lab.Host.SwitchSettled.IsCompleted);
+
+        await lab.Host.SwitchSettled;
+        await lab.UntilRunningAsync(Alex, Shared);
+        // Alex's runtime was made only once every engine before it had stopped for good.
+        Assert.Equal(made + 1, lab.RuntimesMade);
+        Assert.All(lab.EarlierStoppedAtMake, stopped => Assert.True(stopped));
+        Assert.Empty(lab.Violations);
+    }
+
     [PostgresFact]
     public async Task Pins_from_an_older_Armory_stay_on_only_where_a_mentor_turned_them_on_and_an_older_Armory_then_runs_nobody()
     {
