@@ -95,6 +95,7 @@ internal sealed class FakeSurface : IShellSurface
 
     public void OpenWindow() => Shown.Enqueue("window");
     public void Reveal(string vaultPath) => Shown.Enqueue("reveal " + vaultPath);
+    public void RevealProject(string projectId) => Shown.Enqueue("project " + projectId);
     public Task<bool> ConfirmAsync(ShellQuestion question)
     {
         Questions.Enqueue(question);
@@ -345,6 +346,46 @@ public sealed class ShellDeskTests
         var (outHost, outSurface, _) = await Run(ShellViews.View([plate], Connections.SignedOut), ShellViews.Batch(ShellVerb.Uri, link));
         Assert.Empty(outHost.Calls);
         Assert.Equal("Connect this computer first.", Assert.Single(outSurface.Answers).Message);
+    }
+
+    // 0.6.7 (asked 2026-12-05): Open in Armory on a project's website page shows that project's
+    // top folder in the window and does nothing else: no download, check out or open. A project
+    // this Armory doesn't sync, before signing in, or while the picker shows, only says why.
+    [Fact]
+    public async Task The_website_s_project_link_shows_that_project_and_nothing_more()
+    {
+        var view = ShellViews.View(ShellViews.Row(Plate), ShellViews.Row("Outreach/Banner.SLDPRT"));
+        var robot = view.Projects.Single(p => p.Name == "Robot 2027");
+        var link = ProtocolLink.FormatProject(Guid.Parse(robot.Id));
+        var (host, surface, _) = await Run(view, ShellViews.Batch(ShellVerb.Uri, link));
+        Assert.Empty(host.Calls);
+        Assert.Equal(["project " + robot.Id], surface.Shown);
+        Assert.Empty(surface.Answers);
+
+        // The id in capitals, as a page might write it, finds the same project.
+        var (upper, upperSurface, _) = await Run(view, ShellViews.Batch(ShellVerb.Uri, link.ToUpperInvariant().Replace("IDEA-ARMORY:PROJECT?P=", "idea-armory:project?p=")));
+        Assert.Empty(upper.Calls);
+        Assert.Equal(["project " + robot.Id], upperSurface.Shown);
+
+        // Not one of this Armory's projects: the window opens and says why.
+        var (other, otherSurface, _) = await Run(view, ShellViews.Batch(ShellVerb.Uri, ProtocolLink.FormatProject(Guid.NewGuid())));
+        Assert.Empty(other.Calls);
+        Assert.Equal(["window"], otherSurface.Shown);
+        Assert.Equal(ShellWords.ProjectNotHere, Assert.Single(otherSurface.Answers).Message);
+
+        // Signed out: the window opens on Connect.
+        var (outHost, outSurface, _) = await Run(ShellViews.View([ShellViews.Row(Plate)], Connections.SignedOut), ShellViews.Batch(ShellVerb.Uri, link));
+        Assert.Empty(outHost.Calls);
+        Assert.Equal(["window"], outSurface.Shown);
+        Assert.Equal(ShellWords.ConnectFirst, Assert.Single(outSurface.Answers).Message);
+
+        // A shared computer's picker is showing: nothing is shown for whoever was last in use.
+        var picking = new FakeShellHost(view).Ready();
+        picking.PickerShowing = true;
+        var pickSurface = new FakeSurface();
+        await new ShellDesk(_ => { }).RunAsync(ShellViews.Batch(ShellVerb.Uri, link), picking, pickSurface);
+        Assert.Equal(["window"], pickSurface.Shown);
+        Assert.Equal(ShellWords.PickYourselfFirst, Assert.Single(pickSurface.Answers).Message);
     }
 
     // 0.5.7 (idea-app ledger 0537): Check out and open on a file's website page checks out a file

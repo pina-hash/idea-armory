@@ -5960,6 +5960,24 @@
 		goFolder(hit ? hit.folder.path : parts.slice(1).join('/'), null);
 	}
 
+	/** Open in Armory on a project's page on ideabosco.com (0.6.7): Team files at that project's
+	 *  top folder, the same place picking the project on Home goes. A question the student is
+	 *  answering stays where it is; a project this view doesn't have changes nothing. */
+	function revealProject(projectId) {
+		if (!ui.view || ui.view.connection !== 'signedIn' || ask.open) return;
+		var id = String(projectId || '').toLowerCase();
+		var pi = null;
+		Object.keys(ui.index.projects).some(function (k) {
+			if (k.toLowerCase() === id) pi = ui.index.projects[k];
+			return !!pi;
+		});
+		if (!pi) return;
+		if (sheet.open) sheet.close();
+		if (ui.screen !== 'home') back();
+		ui.projectId = pi.project.id;
+		goFolder('', null);
+	}
+
 	/** A view as JSON without its settings and theme, and as JSON of only them. */
 	function viewKeys(v) {
 		var rest = {};
@@ -6083,6 +6101,8 @@
 			noticeItemsRead(message);
 		} else if (message.type === 'reveal') {
 			reveal(message.path);
+		} else if (message.type === 'revealProject') {
+			revealProject(message.projectId);
 		}
 	}
 	function studentKey(v) {

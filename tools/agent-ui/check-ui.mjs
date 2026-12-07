@@ -2318,6 +2318,14 @@ tally.bridgeTypes = 0;
 		expect((await page.getAttribute('body', 'data-screen')) === 'home' && /Drivetrain/.test((await page.textContent('.crumb-here').catch(() => '')) || ''), 'reveal of a folder did not show its files');
 		await host({ type: 'reveal', path: '' });
 		expect((await page.getAttribute('body', 'data-screen')) === 'home', 'reveal of the Armory folder did not show Home');
+		// Open in Armory on a project's page on ideabosco.com (revealProject, 0.6.7): from a file's
+		// detail, Team files at that project's top folder; an id this view lacks changes nothing.
+		await host({ type: 'reveal', path: GEARBOX });
+		all.push(...(await take()));
+		await host({ type: 'revealProject', projectId: 'PROJ-IDEA-209' });
+		expect((await page.getAttribute('body', 'data-screen')) === 'home' && /IDEA 209 Bridge/.test((await page.textContent('.crumb-here').catch(() => '')) || ''), 'revealProject did not show that project\'s top folder');
+		await host({ type: 'revealProject', projectId: 'proj-nobody-has' });
+		expect((await page.getAttribute('body', 'data-screen')) === 'home' && /IDEA 209 Bridge/.test((await page.textContent('.crumb-here').catch(() => '')) || ''), 'revealProject of an unknown project moved the window');
 		// An answer for File Explorer's right-click comes to the window's foot like any other.
 		await host({ type: 'actionResult', requestId: 'shell', ok: true, message: 'Checked in 3 files.' });
 		expect((await page.textContent('#result-word')) === 'Checked in 3 files.', 'an answer for File Explorer was not shown');
