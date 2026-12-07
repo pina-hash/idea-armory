@@ -355,6 +355,9 @@ the folders (a locked one through `RunOnce` at next sign-in).
   SolidWorks, make writable, and Save to Version following the active document. Under Wine 9.0
   (this Linux host, 2026-10-09) 7 of the 8 pass; the busy test can't, because Wine does not
   implement `SERVERCALL_RETRYLATER` ("retry call later not implemented"); it runs on Windows CI.
+- 3D previews: `PreviewMeshTests` (Core: the codec, its refusals, the golden bracket) and
+  `MeshCaptureTests` (SolidWorks: a part, an assembly placed and skipped, the triangle cap,
+  the time budget, the store by content and outside the project, its size cap, logged once).
 - `Armory.EndToEnd.Tests.SolidWorksLinkTests`: the engine with an in-memory link (C5 prompts,
   check out and reopen, saving holds, stamps, blocked and kept documents in both gate modes, an
   unverified save down never uploaded, the drops question, the Settings line).
@@ -363,6 +366,22 @@ What none of this proves (lab checklist): real SolidWorks events out of process 
 preference numbers (L1), licensing (L2), what survives a save down (L3 to L5), the option's
 timing (L6), real `CheckVersionCompatibility` items (L7, L8), and the make-writable steps on
 real files (N3 to N6).
+
+## 12. 3D previews
+
+After a save, once SOLIDWORKS has been quiet for 4 seconds (`MeshCaptureOptions.IdleDelay`,
+re-checked up to 15 times), the link asks the saved part or assembly for its triangles by
+name: `IPartDoc.GetTessTriangles(true)` and `GetTessNorms()`, or for an assembly
+`GetComponents(false)` and each component's own `GetTessTriangles(true)` (a resolved
+component through `GetModelDoc2`), placed with `Transform2.ArrayData` (`MeshCapture`). It
+skips suppressed, hidden and subassembly rows. It gives up past 150,000 triangles (sampled
+evenly, marked simplified), 4 seconds in all, or 500 ms for one call (`MessageFilter.Hurry`).
+It never asks while the document has unsaved changes, after it closed, or for a file outside
+the vault. Encoding (`PreviewMeshCodec`, `.armesh`), hashing and writing run off the link's
+thread (`MeshPreviews`), one at a time, into `<vault>\.armory\previews\<SHA256>.armesh`
+(`PreviewMeshStore`, 256 MB at most, least recently read pruned). A failure leaves only the
+flat picture and one agent.log line per file. Research and decisions:
+`docs/agent/research/3d-previews-2026-12.md`. Not yet run against real SOLIDWORKS: lab M1 to M4.
 
 ## Sources
 

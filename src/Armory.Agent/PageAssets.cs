@@ -20,6 +20,9 @@ internal static partial class PageAssets
     internal const string PictureHost = "armory-pictures.local";
     internal const string PictureOrigin = "https://" + PictureHost;
     internal const string ThumbPrefix = "/thumb/";
+    // A part's or assembly's 3D preview (the .armesh blob the SolidWorks link kept), fetched by
+    // the window's viewer (viewer3d.js): https://armory-pictures.local/mesh/<vault path>?v=<version>.
+    internal const string MeshPrefix = "/mesh/";
 
     internal static Uri StartPage(string version) => new("https://" + HostName + "/index.html?v=" + Uri.EscapeDataString(version));
 
@@ -31,13 +34,18 @@ internal static partial class PageAssets
     // The vault path a thumbnail's address names (app.js thumbAddress: each segment of the path
     // encodeURIComponent'd, then ?v=<version>), decoded; null for any other address. The path is
     // checked against the vault by WindowsVaultFileSystem.ExistingFile, never here.
-    internal static string? ThumbVaultPath(string? uri)
+    internal static string? ThumbVaultPath(string? uri) => VaultPathAfter(uri, ThumbPrefix);
+
+    // The vault path a 3D preview's address names, decoded the same way; null for any other address.
+    internal static string? MeshVaultPath(string? uri) => VaultPathAfter(uri, MeshPrefix);
+
+    private static string? VaultPathAfter(string? uri, string prefix)
     {
         if (PictureUri(uri) is not { } parsed) return null;
         // AbsolutePath keeps the page's escapes (%20, %23, %25 ...); each is undone exactly once.
         var path = parsed.AbsolutePath;
-        if (!path.StartsWith(ThumbPrefix, StringComparison.Ordinal) || path.Length == ThumbPrefix.Length) return null;
-        try { return Uri.UnescapeDataString(path[ThumbPrefix.Length..]); }
+        if (!path.StartsWith(prefix, StringComparison.Ordinal) || path.Length == prefix.Length) return null;
+        try { return Uri.UnescapeDataString(path[prefix.Length..]); }
         catch (Exception error) when (error is ArgumentException or UriFormatException) { return null; }
     }
 

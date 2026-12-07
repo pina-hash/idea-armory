@@ -23,6 +23,8 @@ internal sealed class LinkContext
     public Func<int, int, bool> OtherSessionOfRelease { get; init; } = (_, _) => false;
     // The thread's message filter (null where none could be registered).
     public MessageFilter? Filter { get; set; }
+    // The 3D previews made after a save (null: none are made).
+    public MeshPreviews? Meshes { get; init; }
 }
 
 // One SolidWorks process, linked out of process (docs/agent/SOLIDWORKS.md). Everything here runs
@@ -46,6 +48,10 @@ internal sealed class LinkSession : ISaveDownCalls
     private string? activePath;
     private int unsavedCount;
     private bool startingFailureLogged;
+    // When SolidWorks last sent this session an event (Environment.TickCount64): it is idle once
+    // that is long enough ago.
+    private long lastEventAt = Environment.TickCount64;
+    private const int PreviewWaits = 15;
 
     // One open document this session watches: a vault document, or a new one not saved yet.
     private sealed class Document(object rcw, string path, int docType)
@@ -66,6 +72,8 @@ internal sealed class LinkSession : ISaveDownCalls
         internal Guid SaveId;
         internal LinkSaveMode SaveMode;
         internal string? SavingPath;
+        // The newest 3D preview asked for (a later save replaces an earlier ask).
+        internal int PreviewAsk;
     }
 
     // The handlers' signatures as SolidWorks' dispinterfaces declare them; each returns 0.
@@ -368,6 +376,34 @@ internal sealed class LinkSession : ISaveDownCalls
         if (LinkPolicy.SavedOwnPath(saveType)) doc.Changed = false;
         context.Emit(new LinkSaved(Pid, path, saveId, saveType, stamp));
         Check(doc);
+        QueuePreview(doc, path);
+    }
+
+    // ---- 3D previews ----------------------------------------------------------------------------
+
+    // A part or assembly just saved: its shape is asked for once SolidWorks has been quiet for a
+    // while, never inside an event and never while the student is still working on it.
+    private void QueuePreview(Document doc, string path)
+    {
+        if (context.Meshes is not { } meshes || doc.DocType is not (MeshCapture.PartType or MeshCapture.AssemblyType)) return;
+        var ask = ++doc.PreviewAsk;
+        context.Thread.After(meshes.Options.IdleDelay, () => Safely("3d preview", () => TryPreview(doc, path, ask, 0)));
+    }
+
+    private void TryPreview(Document doc, string path, int ask, int waits)
+    {
+        if (context.Meshes is not { } meshes || State != Phase.Attached || doc.PreviewAsk != ask || !documents.ContainsKey(doc.Key)) return;
+        // Changed again since the save, or saved somewhere else: the next save asks again.
+        if (doc.Changed == true || !LinkPolicy.SamePath(doc.Path, path) || !LinkPolicy.IsVaultDocument(path, context.VaultRoot)) return;
+        var idle = meshes.Options.IdleDelay;
+        var quiet = TimeSpan.FromMilliseconds(Environment.TickCount64 - Interlocked.Read(ref lastEventAt));
+        if (quiet < idle)
+        {
+            // Still busy: asked again later, a bounded number of times.
+            if (waits < PreviewWaits) context.Thread.After(idle - quiet, () => Safely("3d preview", () => TryPreview(doc, path, ask, waits + 1)));
+            return;
+        }
+        meshes.Capture(doc.Rcw, doc.DocType, path, context.VaultRoot, context.Filter);
     }
 
     // What a save down of this document would do, for the engine's words.
@@ -588,6 +624,7 @@ internal sealed class LinkSession : ISaveDownCalls
 
     private int Answer(Func<int> handler)
     {
+        Interlocked.Exchange(ref lastEventAt, Environment.TickCount64);
         try { return State == Phase.Gone ? 0 : handler(); }
         catch (Exception error) when (error is not OutOfMemoryException)
         {

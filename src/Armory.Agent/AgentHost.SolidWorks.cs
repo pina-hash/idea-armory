@@ -61,5 +61,19 @@ internal sealed partial class AgentHost
     // student's Save to Version setting while Armory changed it, so a crash puts it back on the
     // next start.
     internal static SolidWorksLink CreateSolidWorksLink(string vaultRoot, string settingsFile, AgentLog? log)
-        => new(new SolidWorksLinkOptions { VaultRoot = vaultRoot, SettingsFile = settingsFile, Log = log is null ? null : log.Info });
+        => new(new SolidWorksLinkOptions { VaultRoot = vaultRoot, SettingsFile = settingsFile, Log = log is null ? null : log.Info, Previews = new MeshCaptureOptions() });
+
+    // The 3D preview of a vault file as its bytes are now (the SolidWorks link keeps one after a
+    // save of a part or assembly), or null: the window then keeps the flat picture. Read off the
+    // window's thread.
+    internal Task<byte[]?> PreviewMeshAsync(string vaultPath)
+    {
+        if (Volatile.Read(ref runtime)?.Windows is not { } windows || windows.ExistingFile(vaultPath) is not { } file) return Task.FromResult<byte[]?>(null);
+        if (!SupportsPreviewMesh(file)) return Task.FromResult<byte[]?>(null);
+        var root = windows.Root;
+        return Task.Run(() => new PreviewMeshStore(root, log: log.Info).ForFile(file));
+    }
+
+    // Only parts and assemblies have a 3D preview.
+    internal static bool SupportsPreviewMesh(string file) => Path.GetExtension(file).ToLowerInvariant() is ".sldprt" or ".sldasm";
 }

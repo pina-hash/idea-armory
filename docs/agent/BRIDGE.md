@@ -628,6 +628,20 @@ immutable` (its address carries the version), and the page keeps a picture that 
 the glyph of one that never will, when it draws the row again: a row scrolled away and back,
 or redrawn by a view, never asks twice.
 
+## 3D previews
+
+Not a message either: for a part or assembly on this computer, File detail also asks
+`https://armory-pictures.local/mesh/<vault path>?v=<version>` (the page's
+Content-Security-Policy adds `connect-src https://armory-pictures.local`). The host answers the
+`.armesh` kept for that file's current content (`PreviewMeshStore.ForFile`) as
+`application/octet-stream` with `Access-Control-Allow-Origin: https://armory.local` and the same
+immutable cache header as a picture, or 404 when there is none. With an answer the picture gets
+a "3D" mark, and the enlarged picture gets a Picture / 3D switch (`armory.picture.mode`
+remembers the choice). `viewer3d.js` checks the blob as strictly as the C# decoder, then
+draws it with WebGL: drag turns it, right drag or Shift drag moves it, the wheel zooms,
+double-click fits; on the keyboard arrows turn, + and - zoom, 0 or Home fits. Any failure keeps
+the flat picture. `tests/Armory.Agent.Tests/Previews/check-3d-viewer.mjs` drives it in Chromium.
+
 ## The demo
 
 Outside WebView2, `?state=<name>` picks a demo state (`demo/states.js`), `theme=idea`,

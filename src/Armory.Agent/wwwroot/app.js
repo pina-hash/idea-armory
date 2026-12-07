@@ -104,6 +104,12 @@
 	 *  that Windows had none for, and when: not asked for again for a minute. */
 	var thumbsLoaded = {};
 	var thumbsMissing = {};
+	// 3D previews asked for, by address: a Promise of the shape, or of null when there is none.
+	var meshes = {};
+	// The addresses whose shape arrived: a page drawn again keeps the 3D mark at once.
+	var meshesHere = {};
+	// The 3D view open in the bigger picture, if any.
+	var picture3d = null;
 
 	/* ------------------------------------------------------------- Words */
 
@@ -522,6 +528,9 @@
 		// The header.
 		vault: function (c) { return 'Open your Armory folder, ' + c.root + ', in File Explorer.'; },
 		expandPicture: 'See a bigger picture of this file.',
+		expandPicture3d: 'See a bigger picture of this file, or turn it in 3D.',
+		pictureFlat: 'Show the picture SolidWorks saved in the file.',
+		picture3d: 'Turn the part in 3D. Drag to turn it, scroll to zoom, double-click to fit it.',
 		closePicture: 'Close the bigger picture and go back to the file.',
 		feedback: 'Tell the IDEA team what got in your way, an idea you have, or something you like.',
 		settings: 'Change where your files are kept, how Armory starts, and its colors.',
@@ -2411,6 +2420,47 @@
 		);
 	}
 
+	/** A part's or assembly's 3D preview address (the shape the SolidWorks link kept after its last
+	 *  save), or null. The same version as its picture, so a newer save asks again. */
+	function meshAddress(r) {
+		if (tutorial && tutorial.practice()) return null;
+		if (!THUMBS || !r || !r.path || r.status === 'notOnThisComputer') return null;
+		var k = kindOf(r.name || r.path);
+		if (k !== 'part' && k !== 'asm') return null;
+		return (
+			PICTURES + '/mesh/' + String(r.path).split('/').map(encodeURIComponent).join('/') +
+			'?v=' + encodeURIComponent((r.updatedAt || '') + (r.changed || r.status === 'changed' ? '-' + (r.status || '') : ''))
+		);
+	}
+
+	/** The shape at a 3D preview address, asked for once: null when there is none, it doesn't
+	 *  decode, or this window can't draw it. The flat picture stays either way. */
+	function loadMesh(url) {
+		if (!url || !window.ArmoryViewer3D || !window.ArmoryViewer3D.supported()) return Promise.resolve(null);
+		if (!meshes[url])
+			meshes[url] = fetch(url, { cache: 'force-cache' })
+				.then(function (r) { return r.ok ? r.arrayBuffer() : null; })
+				.then(function (b) { return b ? window.ArmoryViewer3D.decode(b) : null; })
+				.then(function (m) { if (m) meshesHere[url] = true; return m; })
+				.catch(function () { return null; });
+		return meshes[url];
+	}
+
+	/** Once its shape is here, every file page picture of that address wears the 3D mark (the
+	 *  page may have been drawn again while it came). */
+	function markMesh(url) {
+		loadMesh(url).then(function (mesh) {
+			if (!mesh) return;
+			document.querySelectorAll('.detail-thumb[data-mesh]').forEach(function (holder) {
+				if (holder.getAttribute('data-mesh') !== url) return;
+				holder.setAttribute('data-has3d', 'true');
+				holder.setAttribute('aria-label', 'See a bigger picture of ' + leaf(holder.getAttribute('data-path')) + ', or turn it in 3D');
+				var tip = tipText('expandPicture3d');
+				if (tip) holder.setAttribute('data-tip', tip);
+			});
+		});
+	}
+
 	/** Windows had no picture for this address a moment ago: not asked for again for a minute. */
 	function thumbMissing(url) {
 		var at = thumbsMissing[url];
@@ -3148,11 +3198,17 @@
 		html += '<div class="detail-grid">';
 
 		html += '<div class="detail-side">';
-		var detailThumb = thumbAddress(findRow(d.fileId) ? findRow(d.fileId).row : d);
-		// 0.6.1: the picture is a key: it opens a bigger picture of the file.
+		var detailRow = findRow(d.fileId) ? findRow(d.fileId).row : d;
+		var detailThumb = thumbAddress(detailRow);
+		var detailMesh = meshAddress(detailRow);
+		// 0.6.1: the picture is a key: it opens a bigger picture of the file. A part or assembly
+		// with a 3D preview wears a 3D mark, and its bigger picture can turn.
 		if (detailThumb && !thumbMissing(detailThumb))
 			html += '<button class="detail-thumb" type="button" data-action="expandPicture" data-key="d-picture" data-path="' + esc(d.path) + '"' + (thumbsLoaded[detailThumb] ? ' data-thumb="on"' : '') +
-				' aria-label="' + esc('See a bigger picture of ' + leaf(d.path)) + '"' + tipAttr('expandPicture') + '>' + thumbImg(detailThumb, true) + '</button>';
+				(detailMesh ? ' data-mesh="' + esc(detailMesh) + '"' : '') + (meshesHere[detailMesh] ? ' data-has3d="true"' : '') +
+				' aria-label="' + esc('See a bigger picture of ' + leaf(d.path) + (meshesHere[detailMesh] ? ', or turn it in 3D' : '')) + '"' +
+				tipAttr(meshesHere[detailMesh] ? 'expandPicture3d' : 'expandPicture') + '>' + thumbImg(detailThumb, true) +
+				'<span class="detail-3d" aria-hidden="true">3D</span></button>';
 		html += '<section class="display" data-tone="' + w.tone + '" aria-labelledby="holder-line">';
 		html += '<p class="screen lcd"><span>' + esc(w.readout) + '</span></p>';
 		html += '<h2 class="holder-line" id="holder-line">' + esc(glue(w.line)) + '</h2>';
@@ -3495,13 +3551,83 @@
 		);
 	}
 
+	/** The bigger picture's 3D key appears once the shape has arrived. A student who last
+	 *  chose 3D sees it turning at once. */
+	function offer3d(url) {
+		if (!url) return;
+		loadMesh(url).then(function (mesh) {
+			var modes = ask.querySelector('.picture-modes');
+			if (!mesh || !modes || !ui.ask || ui.ask.kind !== 'picture' || ui.ask.ctx.mesh !== url) return;
+			ui.ask.mesh = mesh;
+			modes.hidden = false;
+			var simplified = ask.querySelector('.picture-simplified');
+			if (simplified) simplified.hidden = !mesh.truncated;
+			if (store('armory.picture.mode') === '3d') showPicture3d(true);
+		});
+	}
+
+	function showPicture3d(on) {
+		var canvas = ask.querySelector('.picture-3d');
+		var img = ask.querySelector('.picture-large-img');
+		var hint = ask.querySelector('.picture-hint');
+		if (!canvas || !img || !ui.ask || !ui.ask.mesh) return;
+		if (on && !picture3d) {
+			try {
+				canvas.hidden = false;
+				picture3d = window.ArmoryViewer3D.create(canvas, ui.ask.mesh);
+			} catch (e) {
+				// This window can't draw it after all: the picture stays, the key goes.
+				canvas.hidden = true;
+				var modes = ask.querySelector('.picture-modes');
+				if (modes) modes.hidden = true;
+				return;
+			}
+		}
+		canvas.hidden = !on;
+		img.hidden = on;
+		if (hint) hint.hidden = !on;
+		ask.querySelectorAll('[data-action="pictureMode"]').forEach(function (b) {
+			b.setAttribute('aria-pressed', String((b.getAttribute('data-value') === '3d') === on));
+		});
+		store('armory.picture.mode', on ? '3d' : 'flat');
+		if (on) canvas.focus({ preventScroll: true });
+	}
+
+	function closePicture3d() {
+		if (picture3d) picture3d.dispose();
+		picture3d = null;
+	}
+
+	/** One remembered choice on this computer; null when storage is off. */
+	function store(key, value) {
+		try {
+			if (value === undefined) return localStorage.getItem(key);
+			localStorage.setItem(key, value);
+		} catch (e) {
+			/* storage off: nothing remembered */
+		}
+		return null;
+	}
+
 	/** 0.6.1: a file's picture, bigger. The host makes it at its large size; while it comes, or
 	 *  when there is none that big, the small one shows in its place. */
 	function pictureHtml(c) {
 		return (
 			titleBar('h2', c.name, ' id="ask-title"') +
 			'<div class="ask-body">' +
-			'<div class="picture-large"><img class="picture-large-img" src="' + esc(c.small + '&size=large') + '" data-small="' + esc(c.small) + '" alt="' + esc('Picture of ' + c.name) + '" draggable="false"></div>' +
+			// Shown only once its 3D preview has arrived and this window can draw it.
+			(c.mesh
+				? '<div class="segmented picture-modes" role="group" aria-label="How to show it" hidden>' +
+					'<button class="pad seg seg-plain" type="button" data-action="pictureMode" data-value="flat" data-key="ask-flat" aria-pressed="true"' + tipAttr('pictureFlat') + '><span class="seg-words"><span class="seg-name">Picture</span></span></button>' +
+					'<button class="pad seg seg-plain" type="button" data-action="pictureMode" data-value="3d" data-key="ask-3d" aria-pressed="false"' + tipAttr('picture3d') + '><span class="seg-words"><span class="seg-name">3D</span></span></button>' +
+					'</div>'
+				: '') +
+			'<div class="picture-large"><img class="picture-large-img" src="' + esc(c.small + '&size=large') + '" data-small="' + esc(c.small) + '" alt="' + esc('Picture of ' + c.name) + '" draggable="false">' +
+			(c.mesh
+				? '<canvas class="picture-3d" tabindex="0" role="img" hidden aria-label="' + esc('3D view of ' + c.name + '. Drag or use the arrow keys to turn it, scroll or use plus and minus to zoom, and double-click or press 0 to fit it.') + '"></canvas>'
+				: '') +
+			'</div>' +
+			(c.mesh ? '<p class="picture-hint" hidden>Drag to turn it. Scroll to zoom. Double-click to fit it.<span class="picture-simplified" hidden> Simplified to draw fast.</span></p>' : '') +
 			'<div class="ask-keys">' +
 			'<button class="key primary" type="button" data-action="askCancel" data-key="ask-cancel" data-ask-first="true"' + tipAttr('closePicture') + '>Close</button>' +
 			'</div></div>'
@@ -5341,7 +5467,13 @@
 				break;
 			case 'expandPicture':
 				var small = el.querySelector('img.thumb');
-				if (small) openAsk('picture', { name: leaf(path), small: small.getAttribute('src') }, from);
+				if (small) {
+					openAsk('picture', { name: leaf(path), small: small.getAttribute('src'), mesh: el.getAttribute('data-mesh') }, from);
+					offer3d(el.getAttribute('data-mesh'));
+				}
+				break;
+			case 'pictureMode':
+				showPicture3d(el.getAttribute('data-value') === '3d');
 				break;
 			case 'folderCheckIn':
 				var here = browserPlace();
@@ -5616,6 +5748,10 @@
 			if (!img || !img.classList || !img.classList.contains('thumb')) return;
 			thumbsLoaded[img.getAttribute('src')] = true;
 			if (img.parentNode) img.parentNode.setAttribute('data-thumb', 'on');
+			// A part or assembly whose 3D preview is here wears the 3D mark on its file page.
+			var holder = img.parentNode;
+			if (holder && holder.classList.contains('detail-thumb') && holder.getAttribute('data-mesh'))
+				markMesh(holder.getAttribute('data-mesh'));
 		},
 		true
 	);
@@ -5652,6 +5788,7 @@
 		if (k) k.focus();
 	});
 	ask.addEventListener('close', function () {
+		closePicture3d();
 		var from = ui.ask && ui.ask.returnKey ? document.querySelector('[data-key="' + sel(ui.ask.returnKey) + '"]') : null;
 		ui.ask = null;
 		if (from) from.focus({ preventScroll: true });

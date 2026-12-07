@@ -206,6 +206,38 @@ public sealed class ShellThumbnailsTests
         Assert.Contains("PICTURES + '/thumb/' + String(r.path).split('/').map(encodeURIComponent).join('/')", script);
     }
 
+    // A part's or assembly's 3D preview is fetched from the same pictures host at /mesh/, named
+    // the same way; the page's policy lets it fetch from there and nowhere else, and only parts
+    // and assemblies are asked about.
+    [Fact]
+    public void A_3D_preview_address_names_its_vault_path_and_only_the_pictures_host_answers()
+    {
+        foreach (var encode in new Func<string, string>[] { EncodeURIComponent, Uri.EscapeDataString })
+        {
+            const string vaultPath = "Launcher B2 Team 1/Sub-Assembly (rev 2)/Shooter #3.SLDASM";
+            var address = PageAssets.PictureOrigin + PageAssets.MeshPrefix + string.Join('/', vaultPath.Split('/').Select(encode)) + "?v=" + encode("2026-12-07T18:00:00Z");
+            Assert.Equal(vaultPath, PageAssets.MeshVaultPath(address));
+            Assert.Null(PageAssets.ThumbVaultPath(address));
+        }
+        foreach (var address in new[] { "https://armory.local/mesh/Part.SLDPRT", "http://armory-pictures.local/mesh/Part.SLDPRT", "https://armory-pictures.local/mesh/", "https://armory-pictures.local/thumb/Part.SLDPRT", null })
+            Assert.Null(PageAssets.MeshVaultPath(address));
+        Assert.True(AgentHost.SupportsPreviewMesh(@"C:\IDEA\Armory\Robot\Plate.SLDPRT"));
+        Assert.True(AgentHost.SupportsPreviewMesh("arm.sldasm"));
+        Assert.False(AgentHost.SupportsPreviewMesh("Plate.SLDDRW"));
+        Assert.False(AgentHost.SupportsPreviewMesh("bracket.stl"));
+
+        var root = Repo.FindRoot();
+        Assert.NotNull(root);
+        var web = Path.Combine(root, "src", "Armory.Agent", "wwwroot");
+        var html = File.ReadAllText(Path.Combine(web, "index.html"));
+        var policy = System.Text.RegularExpressions.Regex.Match(html, "Content-Security-Policy\"\\s+content=\"(?<p>[^\"]+)\"").Groups["p"].Value;
+        var connect = policy.Split(';').Select(d => d.Trim()).Single(d => d.StartsWith("connect-src ", StringComparison.Ordinal)).Split(' ');
+        Assert.Equal(["connect-src", PageAssets.PictureOrigin], connect);
+        Assert.Contains("<script src=\"viewer3d.js\"></script>", html);
+        var script = File.ReadAllText(Path.Combine(web, "app.js"));
+        Assert.Contains("PICTURES + '/mesh/' + String(r.path).split('/').map(encodeURIComponent).join('/')", script);
+    }
+
     // JavaScript's encodeURIComponent: everything but A-Z a-z 0-9 - _ . ! ~ * ' ( ) as UTF-8 %XX.
     private static string EncodeURIComponent(string text)
     {
