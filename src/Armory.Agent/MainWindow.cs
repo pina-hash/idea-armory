@@ -152,11 +152,14 @@ internal sealed class MainWindow : Form, IBridgeWindow
             core.AddWebResourceRequestedFilter(PageAssets.PictureOrigin + ThumbPrefix + "*", CoreWebView2WebResourceContext.Image);
             // Send feedback's picture of this window: https://armory-pictures.local/shot/<id>.png.
             core.AddWebResourceRequestedFilter(PageAssets.PictureOrigin + WindowShots.Prefix + "*", CoreWebView2WebResourceContext.Image);
+            // A part's or assembly's 3D preview, fetched by the viewer: https://armory-pictures.local/mesh/<vault path>.
+            core.AddWebResourceRequestedFilter(PageAssets.PictureOrigin + PageAssets.MeshPrefix + "*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += (_, args) =>
             {
                 var uri = args.Request.Uri;
                 if (PageAssets.PictureUri(uri) is null) ServeStartPage(core, args);
                 else if (IsShotRequest(uri)) ServeShot(core, args);
+                else if (PageAssets.MeshVaultPath(uri) is not null) ServeMesh(core, args);
                 else ServeThumbnail(core, args);
             };
             core.NavigationStarting += (_, args) => KeepInsideApp(args.Uri, () => args.Cancel = true);
@@ -286,6 +289,34 @@ internal sealed class MainWindow : Form, IBridgeWindow
         {
             try { deferral?.Complete(); }
             catch (Exception error) when (error is not OutOfMemoryException) { log.Error("could not finish a thumbnail answer", error); }
+        }
+    }
+
+    // A 3D preview, read off the window's thread. The page (armory.local) fetches it from this
+    // other host, so the answer names the page as its one allowed origin. None: 404, and the page
+    // keeps the flat picture without showing the 3D key.
+    private async void ServeMesh(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args)
+    {
+        CoreWebView2Deferral? deferral = null;
+        try
+        {
+            if (PageAssets.MeshVaultPath(args.Request.Uri) is not { } vaultPath) return;
+            deferral = args.GetDeferral();
+            var blob = await host.PreviewMeshAsync(vaultPath);
+            const string cors = "Access-Control-Allow-Origin: https://" + HostName;
+            args.Response = blob is null
+                ? core.Environment.CreateWebResourceResponse(null, 404, "Not Found", "Cache-Control: no-store\r\n" + cors)
+                : core.Environment.CreateWebResourceResponse(new MemoryStream(blob, writable: false), 200, "OK",
+                    "Content-Type: application/octet-stream\r\nCache-Control: private, max-age=31536000, immutable\r\n" + cors);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            log.Error("could not serve a 3D preview", error);
+        }
+        finally
+        {
+            try { deferral?.Complete(); }
+            catch (Exception error) when (error is not OutOfMemoryException) { log.Error("could not finish a 3D preview answer", error); }
         }
     }
 

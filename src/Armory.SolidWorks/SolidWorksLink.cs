@@ -18,6 +18,8 @@ public sealed record SolidWorksLinkOptions
     // ARMORY_SOLIDWORKS_PROCESS) in this session; tests give their fakes' process ids.
     public Func<IReadOnlyList<int>>? Candidates { get; init; }
     public TimeSpan ModifySettle { get; init; } = TimeSpan.FromSeconds(3);
+    // 3D previews after a save, kept in <vault>\.armory\previews (PreviewMeshStore); null makes none.
+    public MeshCaptureOptions? Previews { get; init; }
 }
 
 // The SolidWorks link inside IdeaArmory.exe (docs/agent/SOLIDWORKS.md; research
@@ -57,6 +59,7 @@ public sealed class SolidWorksLink : ISolidWorksLink, IAsyncDisposable
             Clock = options.Clock,
             VaultRoot = options.VaultRoot,
             ModifySettle = options.ModifySettle,
+            Meshes = options.Previews is { } previews ? new MeshPreviews(previews, options.Log) : null,
             OtherSessionOfRelease = (pid, major) => sessions.Values.Any(s => s.Pid != pid && s.State == LinkSession.Phase.Attached && s.Revision.Major == major),
         };
         // The filter registered as the thread started (before any of this was posted).
