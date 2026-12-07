@@ -309,15 +309,17 @@ ProfileView {
   current: boolean, lastUsedAt: string | null,
   folder: string, ownFolder: boolean,  // 0.5.0: the computer's one folder; ownFolder false once folded in
   waiting: string | null,           // "2 files checked out": their work waiting here (never for the person in use)
-  needsSignIn: boolean, hasPin: boolean, canRemove: boolean
+  needsSignIn: boolean, hasPin: boolean, canRemove: boolean,
+  locked: boolean                   // they protected their own name with a PIN (PROFILES.md G11): picking it asks for the PIN
 }
 PickerStepView {
-  kind: "choose" | "pin" | "newPin" | "adding" | "switching" | "signInAgain" | "tooNew",
+  kind: "choose" | "pin" | "newPin" | "adding" | "switching" | "signInAgain" | "tooNew" | "offerPin",
   profileId: string | null, message: string | null,
   triesLeft: number | null, waitSeconds: number | null,           // pin
   ownFolder: string | null, ownerName: string | null, ownerWaiting: string | null,  // unused since 0.5.0: always null
   fromName: string | null,                                        // switching
-  connectPhase: "idle" | "waitingForBrowser" | "finishing" | "failed" | null  // adding, signInAgain
+  connectPhase: "idle" | "waitingForBrowser" | "finishing" | "failed" | null, // adding, signInAgain
+  own: "offer" | "lock" | "unlock" | "change" | null             // pin, newPin, offerPin: the student in use's own PIN (G11 to G14)
 SolidWorksView {                    // 0.3.3: the SolidWorks link (docs/agent/SOLIDWORKS.md), drawn in Settings
                     // 0.3.3: docs/agent/SOLIDWORKS.md section 8
   state: "none" | "attached" | "cantSaveDown" | "administrator",
@@ -424,7 +426,7 @@ Plate.SLDPRT.", "Close Plate.SLDPRT in SolidWorks first."). The actions are
 `launchFile`, `checkOut`, `checkIn`, `undoCheckOut`, `takeBack`, `takeBackAll`, `createFolder`,
 `renameFolder`, `deleteFolder`, `renameFile`, `addFiles`, `dropFiles`, `reportProblem`,
 `sendFeedback`, `takeOverFolder`, and (0.3.3) `putBackKeptCopy`, `turnOnBadges`, `pickProfile`,
-`enterPin`, `setPin`, `addProfile`, `forgotPin`, `removeProfile`, `setPinsRequired`, `keepLocal`
+`enterPin`, `setPin`, `addProfile`, `forgotPin`, `removeProfile`, `setPinsRequired`, `ownPin`, `keepLocal`
 and `saveDown` (`ACTIONS` in bridge.js; 0.5.0 removed `chooseFolder` and `setSharedComputer`). An
 **ask** (0.3.3, `ASKS` in bridge.js) carries a `requestId` too and is answered by a message of its
 own, never `actionResult`: `captureWindow` by `windowShot`, `readMyFeedback` by `myFeedback`.
@@ -493,7 +495,8 @@ replaces it.
 | `addProfile` | `requestId` | Add a student, Try again, Open the browser again | the browser sign-in, once, into a profile of its own; again while one waits stops that one and starts a new one |
 | `forgotPin` | `profileId`, `requestId` | Forgot your PIN?, Sign in with Google, Open the browser again | the browser sign-in as that same student; another account changes nothing |
 | `removeProfile` | `profileId`, `requestId` | Remove (Settings), after the small dialog asks | forgets that student's sign-in and PIN here (ending the sign-in on the server when it can); never deletes a file |
-| `setPinsRequired` | `on`, `requestId` | Ask for a PIN when switching | a mentor in use only; who and when are kept and shown (`pinsNote`); off unless a mentor turns it on (0.5.0) |
+| `setPinsRequired` | `on`, `requestId` | Ask for a PIN when switching | a mentor in use only; who and when are kept and shown (`pinsNote`); off unless a mentor turns it on (0.5.0); a student's own PIN stays either way |
+| `ownPin` | `step` (`lock`, `unlock`, `change`), `requestId` | Protect my name with a PIN (Settings), Change my PIN, the offer's Add a PIN | the student in use only, from their own window or their own offer, never from the tiles: `lock` asks for a new PIN (or keeps the PIN computer PINs already ask for), `unlock` and `change` ask for the PIN first while it is in force (PROFILES.md G11 to G14) |
 
 ## Send feedback's picture of the window (0.3.3)
 
@@ -561,6 +564,10 @@ The picker's steps (`profiles.step.kind`):
   During a wait (`waitSeconds`) the field is disabled and Forgot your PIN? is the
   primary key; the page counts the wait down from when the view arrived.
 - `newPin`: the PIN twice; the page refuses two that differ before anything is sent.
+- `offerPin` (G12): right after a pick, once per person, on a computer with no PINs and two
+  or more people: Add a PIN (`ownPin` `lock`) or Not now (`cancelPicker`, back to their own
+  window). With `own` set, `pin` and `newPin` are about the student in use's own PIN, and
+  Back returns to their window, not to the tiles.
 - `adding` and `signInAgain`: Connect's steps and status plate for the browser sign-in,
   with the one instruction a shared computer needs: when the browser page shows someone
   else, click "Not you? Use another account" first.

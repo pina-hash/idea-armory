@@ -1444,7 +1444,7 @@ for (const size of SIZES) {
 		expect(await page.evaluate(() => document.getElementById('settings').open), 'Settings did not open');
 		// A switch the student can't change is off (aria-disabled, so its tooltip says who can).
 		const keys = await page.$$eval('#settings button:not(:disabled):not([aria-disabled="true"])', (b) => b.map((x) => (x.querySelector('.seg-name') || x).textContent.trim()));
-		expect(keys.join('|') === 'Done|On|Match Windows|IDEA|Space White|Turn on|Remove|Show me again|Report a problem|Send feedback|Your feedback (3)|Open incidents folder', `the sheet holds ${keys.join(', ')}`);
+		expect(keys.join('|') === 'Done|On|Match Windows|IDEA|Space White|Turn on|Off|Change my PIN|Remove|Show me again|Report a problem|Send feedback|Your feedback (3)|Open incidents folder', `the sheet holds ${keys.join(', ')}`);
 		expect(await page.$eval('[data-key="set-pins"]', (b) => b.getAttribute('aria-disabled') === 'true'), 'a student can change the PIN switch');
 		expect(!(await page.$('[data-key="set-shared"]')), 'Settings still offers a shared-computer switch; 0.5.0 shares a computer by itself');
 		expect(/Only a mentor can/.test(await page.getAttribute('[data-key="set-pins"]', 'data-tip')), 'the PIN switch does not say who can change it');
@@ -1767,6 +1767,7 @@ const CONTRACT = {
 	cancelPicker: [],
 	removeProfile: ['profileId', ...ACT],
 	setPinsRequired: ['on', ...ACT],
+	ownPin: ['step', ...ACT],
 	// 0.3.3: the SolidWorks link's notice buttons (Keep this file on this computer only, Save it in
 	// 2025 now), pressed in solidWorksBridge.
 	keepLocal: ['paths', ...ACT],
@@ -1933,6 +1934,37 @@ async function profilesBridge({ page, host, click, take, view, expect, all }) {
 	expect(m.type === 'removeProfile' && m.profileId === MARIA, 'Remove sent ' + JSON.stringify(m));
 	await page.keyboard.press('Escape');
 	await page.waitForTimeout(40);
+	// A student's own PIN (PROFILES.md G11): the Settings switch, Change my PIN, and the offer.
+	const settingsShut = async () => {
+		for (let i = 0; i < 3 && (await page.evaluate(() => document.getElementById('settings').open || document.getElementById('ask').open)); i++) {
+			await page.keyboard.press('Escape');
+			await page.waitForTimeout(60);
+		}
+	};
+	await settingsShut();
+	await host({ type: 'view', view: view('sharedSettingsOwnPin') });
+	await click('[data-key="hdr-settings"]');
+	m = await click('[data-key="set-ownpin"]');
+	expect(m.type === 'ownPin' && m.step === 'lock' && !!m.requestId, 'Protect my name sent ' + JSON.stringify(m));
+	await host({ type: 'actionResult', requestId: m.requestId, ok: true, message: '' });
+	await settingsShut();
+	await host({ type: 'view', view: view('sharedSettingsOwnPinOn') });
+	await click('[data-key="hdr-settings"]');
+	m = await click('[data-key="set-ownpin"]');
+	expect(m.type === 'ownPin' && m.step === 'unlock', 'turning my PIN off sent ' + JSON.stringify(m));
+	await host({ type: 'actionResult', requestId: m.requestId, ok: true, message: '' });
+	m = await click('[data-key="set-ownpin-change"]');
+	expect(m.type === 'ownPin' && m.step === 'change', 'Change my PIN sent ' + JSON.stringify(m));
+	await host({ type: 'actionResult', requestId: m.requestId, ok: true, message: '' });
+	await settingsShut();
+	await host({ type: 'view', view: view('pickerOfferPin') });
+	m = await click('[data-key="offer-add"]');
+	expect(m.type === 'ownPin' && m.step === 'lock', 'Add a PIN sent ' + JSON.stringify(m));
+	await host({ type: 'actionResult', requestId: m.requestId, ok: true, message: '' });
+	m = await click('[data-key="offer-skip"]');
+	expect(m.type === 'cancelPicker', 'Not now sent ' + JSON.stringify(m));
+	await host({ type: 'view', view: view('pickerOwnLocked') });
+	expect(/Needs a PIN/.test(await page.textContent(`.profile-tile[data-profile-id="${MARIA}"]`)), 'a protected name does not say it needs a PIN');
 	// The folder-taken screen names the folder's owner from FolderOwnerView, not the message.
 	await host({ type: 'view', view: view('vaultOwnedByOther') });
 	expect(/This folder belongs to Alex Kim/i.test(await page.textContent('.lcd-plate')) && /still has 1\sfile checked out here/.test(await page.textContent('main')),

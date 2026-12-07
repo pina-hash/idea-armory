@@ -30,6 +30,33 @@ shared, the fold at start), and Home's "On this computer" cards in `wwwroot/app.
 | G9 | **A second Windows account (Fast User Switching).** Kept safe at today's level: each Windows account still runs its own Armory with its own sign-ins. While another account's Armory holds the folder, this one says so in plain words (never "choose another folder") and starts there by itself when the folder is free (every 30 seconds, `AgentHost.RetryStartSoon`); the folder's state document is shared, so work one account left waiting is held for its person when the other runs. Not built: one running engine shared by both accounts. |
 | G10 | **A project the person in use is not in is safe from them** (Mr. Pina's report: freshmen and the robotics team use the same computers). Their engine lists only their own projects, so another team's project is not shown and is never synced, captured or sent (`ProjectOf` names only usable projects); every file of it the server has is read-only for them from their first pass, and a bit they clear is set again on the next pass (the read-only rule, `SealHeld`). Each person's own project list is kept with them (`PersonState.Projects`). At the next hand-over, a change or new file the last person made in a project they are not in is never held for them (they could never send it) and never the next person's: it goes to `EngineState.Aside`, moves to the folder's `.armory\recovery` once nothing has it open, and the team's version comes back (`SetAsideNow`). A held file whose bytes on disk are no longer the ones held (someone else wrote over it) goes aside the same way when its person is back, and their own save of it is put back from the journal (or the team's version when they had none); a held file missing from the disk stays held unless their own save can put it back. Tested end to end in `ProjectSafetyTests`. |
 
+### A student's own PIN (2026-12)
+
+A student wrote from the app: "i would like a pin for my account please". Computer PINs (G2)
+are a mentor's switch for everyone; this is each student's own. Rules: `src/Armory.Core/OwnPin.cs`
+(`OwnPinTests`); host: `AgentHost.Profiles.cs` (`OwnPinAsync`, `OfferOwnPin`); store:
+`Profiles.cs` (`LockableSecrets`); window: Settings > Shared computer and the picker in
+`wwwroot/app.js`; host tests: `OwnPinHostTests`.
+
+| # | Decision |
+|---|---|
+| G11 | **Any student may protect their own name with a 4-digit PIN, whatever the computer asks** (Settings > Shared computer > "Protect my name with a PIN"). Picking that name then asks for the PIN (`OwnPin.AsksForPin`). It is the same PIN as ever: `PinHash` (PBKDF2-HMAC-SHA256, 600,000 iterations), the same refusal of easy PINs, five free tries then waits of 30 s doubling to 15 min, never a lockout for good, and Forgot your PIN = the browser sign-in as that same account, then a new PIN. Only the student in use can turn it on, off or change it, from their own window, never from the tiles. Turning it off or changing it asks for the PIN first while it is in force (`NeedsCurrentPin`). Turning it on with computer PINs on keeps the PIN they already use (`Start`: `KeepThePinYouHave`); otherwise they choose a new one, and an old PIN nobody was ever asked for is replaced, not reused. Off with computer PINs off forgets the PIN too (`UnlockKeepsPin`). The UI says "protect", never "lock": the window's word rule keeps "lock" out of every screen because students read it as a file being checked out. |
+| G12 | **A quiet offer, once.** Right after a student picks their name (or adds themselves) on a computer with two or more people and no computer PINs, the picker offers once: "Others use this computer too. Add a PIN, and only you can pick your name." Add a PIN or Not now; Not now goes straight to their window and is never asked again (`PinOffered` in `profiles.json`, `OwnPin.Offer`). |
+| G13 | **A mentor turning computer PINs off leaves a student's own PIN in force** (`AsksAfterComputerChange`). Turning them on changes nothing about it either. The PIN is the student's choice about their own name, not the computer's setting. A mentor who must undo it removes the student from the computer, which forgets their sign-in, PIN and protection (and never a file); the student signs in with Google again. Settings tells the mentor so ("Picking a name switches at once, except names protected with their own PIN."). |
+| G14 | **A protected name can't be removed by a classmate.** With computer PINs off anyone may remove anyone (F11), except a protected name: only that student or a mentor in use may remove it (`OwnPin.CanRemove`), because removing a name is a way around its PIN. |
+
+**Going back (own PIN).** The protection is a protected secret beside the PIN
+(`armory-pin-lock`), and while it is on the student's sign-in is kept under a name no older
+Armory reads (`armory-session-locked`, moved and read back before the old copy goes;
+`LockableSecrets` settles any crash between the two steps on the next read). So an Armory from
+before this change (0.5.x to 0.6.6, which reads `profiles.json` version 2) finds no sign-in for a
+protected name and shows "Sign in again", whose browser sign-in only accepts that same account:
+a classmate can't use the name there, and nothing is sent as that student. If the student signs
+in again under the older Armory, the newer one later finds that newer sign-in beside the hidden
+one and keeps it (`OwnPin.Move`). The older Armory drops `PinOffered` when it saves the index,
+so the offer may show once more after going forward again. Armory 0.3.3 to 0.4.x refuses the
+version 2 index as before.
+
 ### Carrying existing computers forward
 
 Every start of 0.5.0 does this before any engine runs, with no question to anyone:

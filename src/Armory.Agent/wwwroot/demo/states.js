@@ -1366,12 +1366,13 @@
 			waiting: o.waiting || null,
 			needsSignIn: !!o.needsSignIn,
 			hasPin: o.hasPin !== false,
-			canRemove: !!o.canRemove
+			canRemove: !!o.canRemove,
+			locked: !!o.locked
 		};
 	}
 
 	function pickerStep(kind, o) {
-		var s = { kind: kind, profileId: null, message: null, triesLeft: null, waitSeconds: null, ownFolder: null, ownerName: null, ownerWaiting: null, fromName: null, connectPhase: null };
+		var s = { kind: kind, profileId: null, message: null, triesLeft: null, waitSeconds: null, ownFolder: null, ownerName: null, ownerWaiting: null, fromName: null, connectPhase: null, own: null };
 		for (var k in o || {}) s[k] = o[k];
 		return s;
 	}
@@ -1561,6 +1562,54 @@
 		view: sharedHome(signedIn({ sync: SYNCED, changes: shared({}) }), profilesOf({ tiles: labTiles({ alexWaiting: ALEX_WAITS }) }))
 	};
 
+	// A student's own PIN (PROFILES.md G11 to G14): PINs are off on this computer, and a
+	// student may still protect their own name with a PIN.
+	function ownPinTiles(o) {
+		o = o || {};
+		return [
+			profileTile('me', { current: true, canRemove: true, locked: !!o.meLocked, hasPin: !!o.meLocked }),
+			profileTile('maria', { lastUsedAt: ago(2 * HOUR), locked: true, canRemove: !!o.mentor }),
+			profileTile('alex', { lastUsedAt: ago(1 * DAY), hasPin: false, canRemove: true }),
+			profileTile('sam', { lastUsedAt: ago(3 * DAY), hasPin: false, canRemove: true })
+		];
+	}
+
+	states.pickerOwnLocked = {
+		label: 'Shared computer, PINs off: Maria protected her name with her own PIN, so only her tile asks for one',
+		screens: ['picker'],
+		view: picking(profilesOf({ showing: true, pinsRequired: false, tiles: ownPinTiles() }))
+	};
+
+	states.pickerOfferPin = {
+		label: 'Shared computer, PINs off: right after Jordan picks their name, a one-time offer to add a PIN',
+		screens: ['picker'],
+		view: picking(profilesOf({ showing: true, pinsRequired: false, tiles: ownPinTiles(), step: pickerStep('offerPin', { profileId: PROFILE.me.id, own: 'offer' }) }))
+	};
+
+	states.pickerOwnNewPin = {
+		label: 'Shared computer, PINs off: Jordan chooses a PIN to protect their own name',
+		screens: ['picker'],
+		view: picking(profilesOf({ showing: true, pinsRequired: false, tiles: ownPinTiles(), step: pickerStep('newPin', { profileId: PROFILE.me.id, own: 'lock' }) }))
+	};
+
+	states.pickerOwnUnlock = {
+		label: 'Shared computer, PINs off: Jordan types their PIN before turning it off',
+		screens: ['picker'],
+		view: picking(profilesOf({ showing: true, pinsRequired: false, tiles: ownPinTiles({ meLocked: true }), step: pickerStep('pin', { profileId: PROFILE.me.id, own: 'unlock', triesLeft: 5 }) }))
+	};
+
+	states.sharedSettingsOwnPin = {
+		label: 'Shared computer, PINs off: Settings for Jordan with Protect my name with a PIN, and Maria shown as protected',
+		screens: ['settings'],
+		view: sharedHome(signedIn({ sync: SYNCED, changes: shared({}) }), profilesOf({ pinsRequired: false, pinsNote: 'Turned off by Mr. Pina on Oct 1.', tiles: ownPinTiles() }))
+	};
+
+	states.sharedSettingsOwnPinOn = {
+		label: 'Shared computer, PINs off: Jordan protected their name, with Change my PIN',
+		screens: ['settings'],
+		view: sharedHome(signedIn({ sync: SYNCED, changes: shared({}) }), profilesOf({ pinsRequired: false, tiles: ownPinTiles({ meLocked: true }) }))
+	};
+
 	states.sharedSettingsMentor = {
 		label: 'Shared computer: Settings for Mr. Pina, a mentor: the PIN switch and Remove on every student',
 		screens: ['settings'],
@@ -1632,17 +1681,58 @@
 			})[0];
 			if (tile && tile.needsSignIn)
 				return sharedDemo.step(v, 'signInAgain', { profileId: id, message: 'Your sign-in on this computer ended. Sign in with your school Google account once more.' });
-			if (!v.profiles.pinsRequired) return sharedDemo.use(v, id);
+			if (!v.profiles.pinsRequired && !(tile && tile.locked)) return sharedDemo.use(v, id);
 			return sharedDemo.step(v, 'pin', { profileId: id, triesLeft: 5 });
 		},
+		/** Back from a step: the tiles, or Home when the step was the student in use's own PIN. */
+		cancel: function (v) {
+			var s = v.profiles.step;
+			if (s && s.own && s.profileId === v.profiles.currentId) return sharedDemo.use(v, s.profileId);
+			return sharedDemo.step(v, 'choose');
+		},
+		/** The student in use's own PIN steps (PROFILES.md G11 to G14). */
+		mark: function (v, id, locked) {
+			var out = sharedDemo.use(v, id);
+			out.profiles.profiles.forEach(function (t) {
+				if (t.id === id) {
+					t.locked = locked;
+					t.hasPin = locked || out.profiles.pinsRequired;
+				}
+			});
+			return out;
+		},
+		ownPin: function (v, step) {
+			var id = v.profiles.currentId;
+			var me = v.profiles.profiles.filter(function (t) {
+				return t.id === id;
+			})[0];
+			if (!me) return { ok: false, view: v, words: 'Pick your name first.' };
+			var inForce = me.hasPin && (me.locked || v.profiles.pinsRequired);
+			if (step === 'lock') {
+				if (me.locked) return { ok: true, view: sharedDemo.use(v, id), words: 'Your name now needs your PIN. Type it each time you pick your name.' };
+				if (v.profiles.pinsRequired && me.hasPin) return { ok: true, view: sharedDemo.mark(v, id, true), words: 'Your name now needs your PIN. Type it each time you pick your name.' };
+				return { ok: true, view: sharedDemo.step(v, 'newPin', { profileId: id, own: 'lock' }), words: '' };
+			}
+			if (step === 'unlock') return { ok: true, view: sharedDemo.step(v, 'pin', { profileId: id, triesLeft: 5, own: 'unlock' }), words: '' };
+			return { ok: true, view: inForce ? sharedDemo.step(v, 'pin', { profileId: id, triesLeft: 5, own: 'change' }) : sharedDemo.step(v, 'newPin', { profileId: id, own: 'lock' }), words: '' };
+		},
+		setPin: function (v, id) {
+			var own = v.profiles.step && v.profiles.step.own;
+			if (own === 'lock') return sharedDemo.mark(v, id, true);
+			if (own === 'change') return sharedDemo.use(v, id);
+			return sharedDemo.use(v, id);
+		},
 		enterPin: function (v, id, pin) {
+			var own = v.profiles.step && v.profiles.step.own;
+			if (pin === DEMO_PIN && own === 'unlock') return { ok: true, view: sharedDemo.mark(v, id, false) };
+			if (pin === DEMO_PIN && own === 'change') return { ok: true, view: sharedDemo.step(v, 'newPin', { profileId: id, own: 'change' }) };
 			if (pin === DEMO_PIN) return { ok: true, view: sharedDemo.use(v, id) };
 			var left = Math.max(0, (v.profiles.step.triesLeft == null ? 5 : v.profiles.step.triesLeft) - 1);
 			return {
 				ok: false,
 				view: sharedDemo.step(v, 'pin', left
-					? { profileId: id, triesLeft: left, message: "That PIN isn't right. " + (left === 1 ? '1 more try' : left + ' more tries') + ', then a short wait.' }
-					: { profileId: id, triesLeft: 0, waitSeconds: 30, message: 'Too many wrong tries. Try again in 30 seconds, or sign in with Google instead.' })
+					? { profileId: id, own: own || null, triesLeft: left, message: "That PIN isn't right. " + (left === 1 ? '1 more try' : left + ' more tries') + ', then a short wait.' }
+					: { profileId: id, own: own || null, triesLeft: 0, waitSeconds: 30, message: 'Too many wrong tries. Try again in 30 seconds, or sign in with Google instead.' })
 			};
 		},
 		/** A just-added student: Sam Patel, unless Sam is here already. */

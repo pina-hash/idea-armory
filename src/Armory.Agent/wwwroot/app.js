@@ -541,9 +541,18 @@
 			if (c.needsSignIn) return 'Continue as ' + c.name + '. Your sign-in here ended, so your browser opens to sign in again.';
 			return c.pins ? 'Continue as ' + c.name + '. You type your PIN next.' : 'Continue as ' + c.name + '.';
 		},
+		ownPinSwitch: function (c) {
+			return c.on
+				? 'On: picking your name asks for your PIN. Click to turn it off. You type your PIN first.'
+				: 'Off: anyone here can pick your name. Click to choose a 4-digit PIN for it.';
+		},
+		ownPinChange: 'Choose a new 4-digit PIN. You type the one you have first.',
+		offerAdd: 'Choose a 4-digit PIN, so only you can pick your name here.',
+		offerSkip: 'Keep going without a PIN. You can add one later in Settings.',
 		addStudent: 'Add yourself to this computer. You sign in with your school Google account once, then pick your name each time.',
 		forgotPin: 'Sign in with your school Google account instead, then choose a new PIN.',
 		pickerBack: 'Go back to the list of students.',
+		ownBack: 'Go back and change nothing.',
 		addAgain: 'Open your browser and try to add yourself again.',
 		addCancel: 'Stop adding a student and go back to the list.',
 		signInCancel: 'Stop signing in and go back to the list of students.',
@@ -1088,7 +1097,7 @@
 		html += step(2, current, 'Sign in with your school Google account.');
 		html += step(3, current, 'Come back here to find your files in <span class="mono-inline">' + esc(v.vaultRoot) + '</span>.');
 		html += '</ol>';
-		if (waiting) html += lcdPlate('look', 'Waiting for Google', v.connect.message || 'Finish signing in in your browser. This window updates by itself.', true);
+		if (waiting) html += lcdPlate('wait', 'Waiting for Google', v.connect.message || 'Finish signing in in your browser. This window updates by itself.', true);
 		else if (finishing) html += lcdPlate('ok', 'Getting your files', v.connect.message || 'Almost done.', true);
 		else if (failed) html += lcdPlate('bad', "Sign-in didn't finish", plainHelp(v.connect.message) || 'Check that you\'re online, then try again.', false);
 		html += '<div class="connect-actions">';
@@ -1115,10 +1124,15 @@
 
 	/** A dark glass plate with a lit readout: what is happening right now, in a few
 	 *  words, and one plain sentence under it. */
+	/** A status plate. tone: ok, look (something to look at), bad, or wait: nothing is wrong,
+	 *  Armory is waiting on the student (the browser sign-in). A new student read the old
+	 *  amber warning triangle on "Waiting for Google" as an error, so waiting wears the calm
+	 *  plate and a clock. */
 	function lcdPlate(tone, readout, words, live) {
+		var glyph = tone === 'bad' ? 'cant' : tone === 'ok' ? 'check' : tone === 'wait' ? 'clock' : 'note';
 		return (
-			'<div class="lcd-plate" data-tone="' + tone + '" role="status">' +
-			'<p class="lcd' + (live ? ' live' : '') + '">' + icon(tone === 'bad' ? 'cant' : tone === 'ok' ? 'check' : 'note', 'lcd-icon') + '<span>' + esc(readout) + '</span></p>' +
+			'<div class="lcd-plate" data-tone="' + (tone === 'wait' ? 'ok' : tone) + '" role="status">' +
+			'<p class="lcd' + (live ? ' live' : '') + '">' + icon(glyph, 'lcd-icon') + '<span>' + esc(readout) + '</span></p>' +
 			(words ? '<p class="lcd-words">' + esc(words) + '</p>' : '') +
 			'</div>'
 		);
@@ -1209,6 +1223,7 @@
 		if (p.current) return 'Using Armory now';
 		if (p.needsSignIn) return 'Sign in again to continue';
 		if (p.waiting) return firstName(p.name) + ' has ' + p.waiting + ' here';
+		if (p.locked) return 'Needs a PIN';
 		if (p.lastUsedAt) return 'Last here ' + ago(p.lastUsedAt);
 		return 'New on this computer';
 	}
@@ -1223,8 +1238,17 @@
 		newPin: 'Choose your PIN',
 		adding: 'Add a student',
 		signInAgain: 'Sign in again',
-		switching: 'Switching students'
+		switching: 'Switching students',
+		offerPin: 'Add a PIN to your name?'
 	};
+
+	/** A step's title. The student in use's own PIN steps say what they are for. */
+	function pickerTitle(s) {
+		if (s.own === 'lock') return 'Protect your name';
+		if (s.own === 'unlock') return 'Turn off your PIN';
+		if (s.own === 'change') return s.kind === 'newPin' ? 'Choose your new PIN' : 'Change your PIN';
+		return PICKER_TITLES[s.kind] || 'Who is using Armory?';
+	}
 
 	function pickerHtml(v) {
 		var s = v.profiles.step;
@@ -1240,13 +1264,14 @@
 			pickerUi.mismatch = false;
 		}
 		if (s.profileId) pickerUi.lastProfile = s.profileId;
-		var html = titleBar('h1', PICKER_TITLES[s.kind] || 'Who is using Armory?');
+		var html = titleBar('h1', pickerTitle(s));
 		html += '<div class="connect plate-recess picker"><div class="connect-inner brackets picker-inner" data-step="' + esc(s.kind) + '">';
 		if (s.kind === 'pin') html += pinStepHtml(v, s);
 		else if (s.kind === 'newPin') html += newPinStepHtml(v, s);
 		else if (s.kind === 'adding') html += addingStepHtml(v, s);
 		else if (s.kind === 'signInAgain') html += signInStepHtml(v, s);
 		else if (s.kind === 'switching') html += switchingStepHtml(v, s);
+		else if (s.kind === 'offerPin') html += offerPinStepHtml(v, s);
 		else if (s.kind === 'tooNew') html += lcdPlate('bad', 'Update Armory', s.message, false);
 		else html += chooseStepHtml(v, s);
 		return html + '</div></div>';
@@ -1279,15 +1304,15 @@
 			'<p class="lead">' +
 			(pr.profiles.length
 				? pr.pinsRequired ? 'Pick your name, then type your PIN.' : 'Pick your name to continue.'
-				: 'Nobody uses Armory on this computer yet. Add yourself to start: you sign in with your school Google account once, then pick your name here each time.') +
+				: 'Nobody uses Armory on this computer yet. Click Add a student to start. You sign in with Google once, then pick your name here.') +
 			'</p>';
 		html += '<ul class="picker-tiles" aria-label="Students on this computer">';
 		pr.profiles.forEach(function (p) {
 			var k = 'pf-' + p.id;
 			html +=
 				'<li><button class="pad profile-tile" type="button" data-action="pickProfile" data-profile-id="' + esc(p.id) + '" data-key="' + esc(k) + '"' +
-				(p.current ? ' aria-current="true"' : '') + busyAttrs(k) + tipAttr('pickTile', { name: p.name, current: p.current, needsSignIn: p.needsSignIn, pins: pr.pinsRequired }) + '>' +
-				faceHtml(p, 'tile-face') + '<span class="tile-name">' + esc(p.name) + '</span><span class="tile-line">' + esc(glue(tileLine(p))) + '</span></button></li>';
+				(p.current ? ' aria-current="true"' : '') + busyAttrs(k) + tipAttr('pickTile', { name: p.name, current: p.current, needsSignIn: p.needsSignIn, pins: pr.pinsRequired || p.locked }) + '>' +
+				faceHtml(p, 'tile-face') + '<span class="tile-name">' + esc(p.name) + '</span><span class="tile-line">' + (p.locked && !p.current && !p.needsSignIn && !p.waiting ? icon('key', 'icon tile-key') : '') + esc(glue(tileLine(p))) + '</span></button></li>';
 		});
 		html +=
 			'<li><button class="pad profile-tile add-tile" type="button" data-action="addProfile" data-key="pf-add"' + busyAttrs('pf-add') + tipAttr('addStudent') + '>' +
@@ -1296,7 +1321,11 @@
 		html += '</ul>';
 		var foot = [];
 		if (current) foot.push('Armory keeps working for ' + firstName(current.name) + ' until someone else picks their name.');
-		if (!pr.pinsRequired && pr.profiles.length) foot.push('PINs are off on this computer.' + (pr.pinsNote ? ' ' + pr.pinsNote : ''));
+		var anyLocked = pr.profiles.some(function (p) {
+			return p.locked;
+		});
+		if (!pr.pinsRequired && pr.profiles.length)
+			foot.push(anyLocked ? 'Only names marked Needs a PIN ask for one.' : 'PINs are off on this computer.' + (pr.pinsNote ? ' ' + pr.pinsNote : ''));
 		if (foot.length) html += '<p class="connect-foot">' + esc(glue(foot.join(' '))) + '</p>';
 		return html;
 	}
@@ -1315,13 +1344,14 @@
 		var message = s.message || '';
 		if (s.waitSeconds && !waiting) message = 'You can try again now.';
 		var html = studentHtml(p);
-		html += '<p class="lead" id="pin-help">Type your 4\u2011digit PIN.</p>';
+		var lead = s.own === 'unlock' ? 'Type your PIN to turn it off.' : s.own === 'change' ? 'Type the PIN you have now. Then you choose a new one.' : 'Type your PIN.';
+		html += '<p class="lead" id="pin-help">' + lead + '</p>';
 		html +=
 			'<div class="pin-box"><label class="field-label label" for="pin-input">PIN</label>' + pinField('pin-input', waiting, 'pin-help pin-error') +
 			'<p class="field-error" id="pin-error" aria-live="polite">' + esc(glue(message)) + '</p></div>';
 		html += '<div class="connect-actions">';
 		html += pickerKey({ action: 'forgotPin', key: 'pin-forgot', profileId: s.profileId, primary: waiting, html: 'Forgot your PIN?', tip: tipText('forgotPin') });
-		html += pickerKey({ action: 'cancelPicker', key: 'pin-back', glyph: 'chev-left', html: 'Back', tip: tipText('pickerBack') });
+		html += pickerKey({ action: 'cancelPicker', key: 'pin-back', glyph: 'chev-left', html: 'Back', tip: tipText(s.own ? 'ownBack' : 'pickerBack') });
 		html += '</div>';
 		return html;
 	}
@@ -1330,7 +1360,11 @@
 		var p = profileOf(v, s.profileId);
 		var html = studentHtml(p);
 		html +=
-			'<p class="lead" id="newpin-help">Choose a 4\u2011digit PIN. You type it each time you pick your name on this computer, so pick one your classmates can\'t guess.</p>';
+			'<p class="lead" id="newpin-help">' +
+			(s.own === 'change'
+				? 'Choose a new 4\u2011digit PIN. Pick one your classmates can\'t guess.'
+				: 'Choose a 4\u2011digit PIN. You type it each time you pick your name on this computer, so pick one your classmates can\'t guess.') +
+			'</p>';
 		html += '<div class="pin-pair">';
 		html += '<div class="pin-box"><label class="field-label label" for="pin-new-1">New PIN</label>' + pinField('pin-new-1', false, 'newpin-help pin-error') + '</div>';
 		html += '<div class="pin-box"><label class="field-label label" for="pin-new-2">Type it again</label>' + pinField('pin-new-2', false, 'newpin-help pin-error') + '</div>';
@@ -1338,8 +1372,22 @@
 		html +=
 			'<p class="field-error pin-error" id="pin-error" aria-live="polite">' +
 			esc(pickerUi.mismatch ? 'Those PINs don\'t match. Type your new PIN again.' : s.message || '') + '</p>';
-		html += '<div class="connect-actions">' + pickerKey({ action: 'cancelPicker', key: 'newpin-back', glyph: 'chev-left', html: 'Back', tip: tipText('pickerBack') }) + '</div>';
+		html += '<div class="connect-actions">' + pickerKey({ action: 'cancelPicker', key: 'newpin-back', glyph: 'chev-left', html: 'Back', tip: tipText(s.own ? 'ownBack' : 'pickerBack') }) + '</div>';
+		if (s.own === 'lock') html += '<p class="connect-foot">Forget it later? Click Forgot your PIN and sign in with Google.</p>';
 		return html;
+	}
+
+	/** Right after a student picks their name, once: a quiet offer to add a PIN to it
+	 *  (PROFILES.md G12). Not now keeps going; nothing changes. */
+	function offerPinStepHtml(v, s) {
+		var p = profileOf(v, s.profileId);
+		var html = studentHtml(p);
+		html += '<p class="lead">Others use this computer too. Add a PIN, and only you can pick your name.</p>';
+		html += '<div class="connect-actions">';
+		html += pickerKey({ action: 'ownPin', key: 'offer-add', choice: 'lock', primary: true, glyph: 'key', html: 'Add a PIN', tip: tipText('offerAdd') });
+		html += pickerKey({ action: 'cancelPicker', key: 'offer-skip', html: 'Not now', tip: tipText('offerSkip') });
+		html += '</div>';
+		return html + '<p class="connect-foot">You can add or remove it later in Settings.</p>';
 	}
 
 	/** The sign-in in the browser goes the way Connect's does. The browser may still be
@@ -1355,7 +1403,7 @@
 		html += step(3, current, v.profiles.pinsRequired ? 'Come back here and choose your 4\u2011digit PIN.' : 'Come back here. Your files show up by themselves.');
 		html += '</ol>';
 		if (failed) html += lcdPlate('bad', 'Sign-in didn\'t finish', s.message || 'Check that you\'re online, then try again.', false);
-		else html += lcdPlate('look', 'Waiting for Google', 'Finish signing in in your browser. This window updates by itself.', true);
+		else html += lcdPlate('wait', 'Waiting for Google', 'Finish signing in in your browser. This window updates by itself.', true);
 		html += '<div class="connect-actions">';
 		if (failed) {
 			html += pickerKey({ action: 'addProfile', key: 'add-retry', primary: true, html: 'Try again', tip: tipText('addAgain') });
@@ -1372,7 +1420,7 @@
 		var waiting = s.connectPhase === 'waitingForBrowser';
 		var failed = s.connectPhase === 'failed';
 		var html = studentHtml(p);
-		if (waiting) html += lcdPlate('look', 'Waiting for Google', (s.message ? s.message + ' ' : '') + 'This window shows each step as it happens.', true);
+		if (waiting) html += lcdPlate('wait', 'Waiting for Google', (s.message ? s.message + ' ' : '') + 'This window shows each step as it happens.', true);
 		else if (failed) html += lcdPlate('bad', 'Sign-in didn\'t finish', s.message || 'Check that you\'re online, then try again.', false);
 		else html += '<p class="lead">' + esc(glue(s.message || 'Sign in with your school Google account once more.')) + '</p>';
 		html += '<p class="connect-where">' + NOT_YOU + '</p>';
@@ -1512,6 +1560,9 @@
 			case 'pinsRequired':
 				act('setPinsRequired', { on: !ui.view.profiles.pinsRequired }, { key: from });
 				return true;
+			case 'ownPin':
+				act('ownPin', { step: el.getAttribute('data-choice') }, { key: from });
+				return true;
 			case 'askRemoveProfile':
 				var p = profileOf(ui.view, id);
 				if (p) openAsk('removeProfile', { id: p.id, name: p.name, current: p.current, waiting: p.waiting }, from);
@@ -1551,10 +1602,13 @@
 			) +
 			'</p>';
 
+		if (now) html += ownPinSettingHtml(pr, now);
+
 		html += '<h4 class="label student-label" id="set-students-label">People on this computer</h4>';
 		html += '<ul class="list-well student-list" aria-labelledby="set-students-label">';
 		pr.profiles.forEach(function (p) {
 			var line = p.current ? 'Using Armory now' : p.waiting ? 'Has ' + p.waiting + ' waiting here' : p.lastUsedAt ? 'Last here ' + ago(p.lastUsedAt) : 'Not here yet';
+			if (p.locked) line += ' · Needs a PIN';
 			html +=
 				'<li class="student-row">' + faceHtml(p, 'big') +
 				'<span class="student-words"><span class="student-name">' + esc(p.name) + '</span><span class="student-line">' + esc(glue(p.email + ' · ' + line)) + '</span></span>' +
@@ -1567,6 +1621,32 @@
 		html += '</ul>';
 		html += '<p class="setting-help">Removing someone forgets their sign-in and PIN on this computer. No files are deleted.</p>';
 		return html + '</section>';
+	}
+
+	/** Settings > Shared computer: the student in use's own PIN (PROFILES.md G11 to G14). Any
+	 *  student may protect their own name, whatever the computer asks. */
+	function ownPinSettingHtml(pr, me) {
+		var on = !!me.locked;
+		var html = '<div class="setting-line"><p class="setting-name" id="set-ownpin-name">Protect my name with a PIN</p>';
+		html +=
+			'<button class="switch" type="button" data-action="ownPin" data-choice="' + (on ? 'unlock' : 'lock') + '" data-key="set-ownpin" aria-pressed="' + on + '" aria-labelledby="set-ownpin-name set-ownpin-word"' +
+			busyAttrs('set-ownpin') + tipAttr('ownPinSwitch', { on: on }) + '>' +
+			'<span class="ts-glyph" aria-hidden="true"></span><span class="ts-word" id="set-ownpin-word">' + (on ? 'On' : 'Off') + '</span></button></div>';
+		html +=
+			'<p class="setting-help">' +
+			esc(
+				on
+					? 'Only you can pick your name here. You type your PIN each time. Forget it? Click Forgot your PIN and sign in with Google.'
+					: pr.pinsRequired
+						? 'This computer asks everyone for a PIN now. Turn this on to keep yours if a mentor turns that off.'
+						: 'Anyone here can pick your name now. Turn this on, and your name asks for your own 4-digit PIN.'
+			) +
+			'</p>';
+		if (on || (pr.pinsRequired && me.hasPin))
+			html +=
+				'<div class="setting-actions"><button class="key" type="button" data-action="ownPin" data-choice="change" data-key="set-ownpin-change"' + busyAttrs('set-ownpin-change') + tipAttr('ownPinChange') + '>' +
+				icon('key') + '<span>Change my PIN</span></button></div>';
+		return html;
 	}
 
 	/** The account card on a shared computer: who is using Armory, and Switch student in

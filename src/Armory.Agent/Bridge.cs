@@ -137,6 +137,7 @@ internal sealed partial class Bridge(AgentHost host, IBridgeWindow window, Agent
         [BridgeMessages.CancelPicker] = null,
         [BridgeMessages.RemoveProfile] = typeof(RemoveProfileMessage),
         [BridgeMessages.SetPinsRequired] = typeof(SetPinsRequiredMessage),
+        [BridgeMessages.OwnPin] = typeof(OwnPinMessage),
         [BridgeMessages.KeepLocal] = typeof(KeepLocalMessage),
         [BridgeMessages.SaveDown] = typeof(SaveDownMessage),
     };
@@ -412,6 +413,7 @@ internal sealed partial class Bridge(AgentHost host, IBridgeWindow window, Agent
                 case BridgeMessages.CancelPicker:
                 case BridgeMessages.RemoveProfile:
                 case BridgeMessages.SetPinsRequired:
+                case BridgeMessages.OwnPin:
                     await HandleProfilesAsync(type, message, asked);
                     break;
                 default:
