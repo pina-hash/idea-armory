@@ -159,6 +159,19 @@ and Armory's notice ("was saved in a newer SolidWorks than 2025").
 **L10. A new file (B).** File > New part, save it into the vault folder: record its year
 (expect 2025) and that it uploaded.
 
+**M1. 3D preview cost (B).** Save a small, a medium and the largest part the team has. Read
+the `3d preview:` line in agent.log for each and time SOLIDWORKS' responsiveness during it
+(spin the model right after the save). Pass: no visible pause over half a second.
+
+**M2. Assembly placement (B).** Save an assembly with lightweight components moved off their
+origins; open File detail, 3D. Pass: every part sits where it does in SOLIDWORKS. If they all
+sit at the origin or twice offset, record it (it sets `PlaceComponents`).
+
+**M3. Resolved components (B).** The same with the components resolved. Pass: the same picture.
+
+**M4. A lab PC (A).** The team's largest assembly: record the capture time from agent.log and
+whether turning the 3D view is smooth.
+
 ## Record table
 
 One row per step and file:
