@@ -105,7 +105,7 @@ public sealed class ServerCallsClientTests
     private const string NoteId = "0f000000-0000-0000-0000-0000000000aa";
     private static string Id(string id = NoteId) => "\"" + id + "\"";
 
-    // ---- armory_attach_preview (idea-app 0545) -----------------------------------------------
+    // ---- armory_attach_preview (idea-app 0548) -----------------------------------------------
 
     [Fact]
     public async Task Attach_preview_sends_the_version_the_previews_hash_and_its_size_and_reads_attached()

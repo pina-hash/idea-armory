@@ -93,7 +93,7 @@ To share a preview between computers:
   `.armory\previews` folder by hash.
 - The same caps on the server side (8 MB), and the same decoder checks on read.
 
-### Built: the website half (2026-12-07, idea-app ledger 1003, migration 0545)
+### Built: the website half (2026-12-07, idea-app ledger 1003, migration 0548)
 
 The sketch above, as built, differs in two ways: the preview is keyed by the SHA-256 of the
 `.armesh` blob itself (content addressed, like file bytes), and it lives in its own table

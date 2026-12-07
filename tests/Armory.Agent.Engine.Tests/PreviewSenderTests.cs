@@ -4,7 +4,7 @@ using Armory.Agent.Engine;
 namespace Armory.Agent.Engine.Tests;
 
 // Each checked in part's 3D preview goes to the website beside its version (idea-app ledger 1003,
-// migration 0545), best effort: PreviewSender.cs.
+// migration 0548), best effort: PreviewSender.cs.
 public sealed class PreviewSenderTests
 {
     private sealed class Clock : TimeProvider

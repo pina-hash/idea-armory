@@ -11,7 +11,7 @@ public interface IPreviewMeshSource
 }
 
 // One checked in version waiting for its 3D preview to go to the website (idea-app ledger 1003,
-// migration 0545): the version, its project, the file's content hash, and when it was queued.
+// migration 0548): the version, its project, the file's content hash, and when it was queued.
 internal sealed record PendingPreview(Guid Project, Guid Version, string ContentHash, DateTimeOffset Since, int Tries = 0);
 
 // Sends each checked in part's 3D preview beside its version, best effort: the preview's bytes go

@@ -7,7 +7,7 @@ using static Armory.EndToEnd.Tests.ScenarioTests;
 namespace Armory.EndToEnd.Tests;
 
 // A checked in part's 3D preview goes to the website beside its version (idea-app ledger 1003,
-// migration 0545, armory_attach_preview), best effort. The test database here carries no
+// migration 0548, armory_attach_preview), best effort. The test database here carries no
 // armory_attach_preview, so the call is refused as missing: the check in must not notice.
 public sealed class PreviewUploadTests
 {
