@@ -81,6 +81,39 @@ public sealed class ProtocolLinkTests
         }
     }
 
+    // 0.6.7 (asked 2026-12-05): Open in Armory on a project's page on ideabosco.com. Exactly
+    // idea-armory:project?p=<uuid>, any case, one trailing slash let go; anything else only
+    // opens the window, and a project link is never mistaken for a file's Open.
+    [Fact]
+    public void The_website_s_project_link_names_one_project_id_and_nothing_else()
+    {
+        var id = Guid.Parse("3f1c2b7e-0a4d-4c8e-9b1a-6d2e5f7a8c90");
+        Assert.True(ProtocolLink.TryParseProject("idea-armory:project?p=3f1c2b7e-0a4d-4c8e-9b1a-6d2e5f7a8c90", out var project));
+        Assert.Equal(id, project);
+        Assert.True(ProtocolLink.TryParseProject("IDEA-ARMORY:project?p=3F1C2B7E-0A4D-4C8E-9B1A-6D2E5F7A8C90/", out project));
+        Assert.Equal(id, project);
+        Assert.Equal("idea-armory:project?p=3f1c2b7e-0a4d-4c8e-9b1a-6d2e5f7a8c90", ProtocolLink.FormatProject(id));
+        Assert.True(ProtocolLink.FormatProject(id).Length <= ProtocolLink.MaxLength);
+        Assert.Equal(ProtocolLink.FormatProject(id), ProtocolLink.ForForwarding("  Idea-Armory:project?p=3F1C2B7E-0A4D-4C8E-9B1A-6D2E5F7A8C90 "));
+        Assert.False(ProtocolLink.TryParseOpen(ProtocolLink.FormatProject(id), out _));
+        Assert.False(ProtocolLink.TryParseProject(ProtocolLink.FormatOpen(id), out _));
+        foreach (var refused in new[]
+        {
+            "idea-armory:project", "idea-armory:project?p=", "idea-armory:project?p=3f1c2b7e0a4d4c8e9b1a6d2e5f7a8c90",
+            "idea-armory:project?p={3f1c2b7e-0a4d-4c8e-9b1a-6d2e5f7a8c90}", "idea-armory:project?p=3f1c2b7e-0a4d-4c8e-9b1a-6d2e5f7a8c90&co=1",
+            "idea-armory:project?p=3f1c2b7e-0a4d-4c8e-9b1a-6d2e5f7a8c90&x=1", "idea-armory:project?p=3f1c2b7e-0a4d-4c8e-9b1a-6d2e5f7a8c90//",
+            "idea-armory:PROJECT?p=3f1c2b7e-0a4d-4c8e-9b1a-6d2e5f7a8c90", "idea-armory:project?id=3f1c2b7e-0a4d-4c8e-9b1a-6d2e5f7a8c90",
+            "idea-armory:project?p=00000000-0000-0000-0000-000000000000", "idea-armory:project?p=..\\..\\Windows",
+            "idea-armory://project?p=3f1c2b7e-0a4d-4c8e-9b1a-6d2e5f7a8c90", "https://ideabosco.com/project?p=3f1c2b7e-0a4d-4c8e-9b1a-6d2e5f7a8c90",
+        })
+        {
+            Assert.False(ProtocolLink.TryParseProject(refused, out _), refused);
+            Assert.False(ProtocolLink.TryParseOpen(refused, out _), refused);
+            Assert.False(ProtocolLink.TryParse(refused, out _), refused);
+            Assert.Equal(ProtocolLink.OpenOnly, ProtocolLink.ForForwarding(refused));
+        }
+    }
+
     // 0.5.7 (idea-app ledger 0537): Check out and open is the one other form, &co=1 after the id
     // and nothing else, and it survives forwarding as it was given.
     [Fact]

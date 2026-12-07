@@ -31,6 +31,12 @@ namespace Armory.Agent;
 // parameter, value or order is not a link and only opens the window.
 //
 // 0.5.7 also adds checkin to the notification actions: the end-of-period reminder's Check in.
+//
+// 0.6.7 adds the project link (asked 2026-12-05): Open in Armory on a project's page on
+// ideabosco.com is exactly idea-armory:project?p=<the project's id> (a uuid with its dashes, any
+// case; one trailing slash is let go). It only shows: the running Armory opens its window on that
+// project's top folder, the way picking the project on Home does. It downloads, checks out and
+// opens nothing. A project this computer's Armory doesn't sync only opens the window and says so.
 internal sealed record ProtocolLink(string Token, string Action)
 {
     internal const string Scheme = "idea-armory";
@@ -48,6 +54,7 @@ internal sealed record ProtocolLink(string Token, string Action)
     private const string Head = "act?t=";
     private const string OpenHead = "open?f=";
     private const string CheckOutTail = "&co=1";
+    private const string ProjectHead = "project?p=";
     internal const string OpenFile = "open";
 
     // An Open link from the website: the file's id, or false for anything else.
@@ -69,12 +76,33 @@ internal sealed record ProtocolLink(string Token, string Action)
             checkOut = true;
             rest = rest[..^CheckOutTail.Length];
         }
-        if (rest.Length != 36) return false;
-        foreach (var c in rest) if (!(char.IsAsciiHexDigit(c) || c == '-')) return false;
+        if (!IsUuidText(rest)) return false;
         return Guid.TryParseExact(rest, "D", out fileId) && fileId != Guid.Empty;
     }
 
     internal static string FormatOpen(Guid fileId, bool checkOut = false) => Prefix + OpenHead + fileId.ToString("D") + (checkOut ? CheckOutTail : "");
+
+    // A project link from the website (0.6.7): the project's id, or false for anything else.
+    internal static bool TryParseProject(string? text, out Guid projectId)
+    {
+        projectId = Guid.Empty;
+        if (text is null || text.Length > MaxLength || !text.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        var rest = text.AsSpan(Prefix.Length);
+        if (!rest.StartsWith(ProjectHead, StringComparison.Ordinal)) return false;
+        rest = rest[ProjectHead.Length..];
+        if (rest.EndsWith("/")) rest = rest[..^1];
+        if (!IsUuidText(rest)) return false;
+        return Guid.TryParseExact(rest, "D", out projectId) && projectId != Guid.Empty;
+    }
+
+    internal static string FormatProject(Guid projectId) => Prefix + ProjectHead + projectId.ToString("D");
+
+    private static bool IsUuidText(ReadOnlySpan<char> text)
+    {
+        if (text.Length != 36) return false;
+        foreach (var c in text) if (!(char.IsAsciiHexDigit(c) || c == '-')) return false;
+        return true;
+    }
     private const string ActionField = "&a=";
 
     // An argument Windows passes for a protocol activation: the scheme first, any case.
@@ -110,7 +138,8 @@ internal sealed record ProtocolLink(string Token, string Action)
     // so nothing the browser or a script passed reaches the running Armory as it was given.
     internal static string ForForwarding(string? argument)
         => TryParse(argument?.Trim(), out var link) ? link!.Format()
-            : TryParseOpen(argument?.Trim(), out var file, out var checkOut) ? FormatOpen(file, checkOut) : OpenOnly;
+            : TryParseOpen(argument?.Trim(), out var file, out var checkOut) ? FormatOpen(file, checkOut)
+            : TryParseProject(argument?.Trim(), out var project) ? FormatProject(project) : OpenOnly;
 }
 
 // A second IdeaArmory.exe started for a link (Windows runs "<app>\IdeaArmory.exe" "<link>" when a

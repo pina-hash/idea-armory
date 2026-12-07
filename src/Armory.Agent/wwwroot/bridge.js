@@ -449,7 +449,7 @@
 	 * An actionResult with requestId 'shell' answers something File Explorer's right-click or a
 	 * notification asked for; reveal is Show in Armory (a file's detail, or Team files at a
 	 * folder; '' is Home).
-	 * @typedef {{ type: 'view', view: AgentView } | { type: 'fileDetail', detail: FileDetailView } | { type: 'activity', activity: ActivityView } | { type: 'actionResult', requestId: string, ok: boolean, message: string, offer: string | null } | { type: 'windowShot', requestId: string, ok: boolean, id: string | null, url: string | null, width: number, height: number, bytes: number, scaled: boolean, message: string | null } | { type: 'myFeedback', requestId: string, state: FeedbackListState, pictures: boolean, message: string | null, notes: FeedbackNoteView[] } | { type: 'reveal', path: string } | { type: 'noticeItems', requestId: string, key: string, count: number, groups: NoticeReasonView[] }} HostMessage
+	 * @typedef {{ type: 'view', view: AgentView } | { type: 'fileDetail', detail: FileDetailView } | { type: 'activity', activity: ActivityView } | { type: 'actionResult', requestId: string, ok: boolean, message: string, offer: string | null } | { type: 'windowShot', requestId: string, ok: boolean, id: string | null, url: string | null, width: number, height: number, bytes: number, scaled: boolean, message: string | null } | { type: 'myFeedback', requestId: string, state: FeedbackListState, pictures: boolean, message: string | null, notes: FeedbackNoteView[] } | { type: 'reveal', path: string } | { type: 'revealProject', projectId: string } | { type: 'noticeItems', requestId: string, key: string, count: number, groups: NoticeReasonView[] }} HostMessage
 	 */
 
 	/**
@@ -538,7 +538,7 @@
 	var PAGE_TO_HOST = ['ready', 'connect', 'cancelConnect', 'signOut', 'pause', 'resume', 'openVault', 'openFile', 'launchFile', 'showInFolder', 'checkOut', 'checkIn', 'undoCheckOut', 'takeBack', 'createFolder', 'renameFolder', 'deleteFolder', 'renameFile', 'moveFile', 'trashFile', 'addFiles', 'dropFiles', 'dismissNotice', 'saveSettings', 'chooseVaultRoot', 'reportProblem', 'openIncidents', 'sendFeedback', 'takeBackAll', 'takeOverFolder', 'switchAccount', 'putBackKeptCopy', 'captureWindow', 'readMyFeedback', 'turnOnBadges', 'repairVaultRoot', 'readNoticeItems', 'showPicker', 'pickProfile', 'enterPin', 'setPin', 'addProfile', 'forgotPin', 'cancelPicker', 'removeProfile', 'setPinsRequired', 'keepLocal', 'saveDown', 'openRecovery', 'saveBlockedAction'];
 
 	/** Host to page message types (BRIDGE.md, "Host to page"). */
-	var HOST_TO_PAGE = ['view', 'fileDetail', 'activity', 'actionResult', 'windowShot', 'myFeedback', 'reveal', 'noticeItems'];
+	var HOST_TO_PAGE = ['view', 'fileDetail', 'activity', 'actionResult', 'windowShot', 'myFeedback', 'reveal', 'revealProject', 'noticeItems'];
 
 	/** Required fields per page-to-host type, as the host's message records name them. */
 	var REQUIRED = {
@@ -1316,7 +1316,7 @@
 
 		/**
 		 * Calls `handler` with every host message (view, fileDetail, activity, actionResult,
-		 * windowShot, myFeedback, reveal).
+		 * windowShot, myFeedback, reveal, revealProject).
 		 * @param {(message: HostMessage) => void} handler
 		 * @returns {() => void} stops listening
 		 */
