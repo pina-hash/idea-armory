@@ -36,6 +36,10 @@ public sealed record EngineOptions
     // Showing the window, a click, or a live event for it reads it at once.
     public TimeSpan QuietAfter { get; init; } = TimeSpan.FromMinutes(10);
     public TimeSpan QuietProjectEvery { get; init; } = TimeSpan.FromSeconds(120);
+    // How many projects' server reads run at once in a refresh (incident f41bef27, 0.6.7: 35
+    // projects read one after another took 62.5 s; each project still reads its changes, then
+    // its files, then its shared folders, in that order). 1 is the old one-at-a-time reading.
+    public int ServerReadsAtOnce { get; init; } = 6;
     // A loop pass starts no new transfer after this long moving files (phase C): the ones in
     // flight go on in the transfer queue (0.3.3), it runs its phase D, and the loop starts the next
     // pass at once, so the team's changes are read again at least this often during a long
@@ -1037,9 +1041,14 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 catch (IOException error) { Problem(NoticeKinds.CantRead, ps.Folder, $"Armory couldn't make the folder for {project.Name} on this computer. It tries again by itself.", error.Message); }
             }
             HashSet<Guid> read = [];
+            using var ahead = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Dictionary<Guid, Task<ServerRead>> fetched = [];
             try
             {
                 foreach (var ps in unlisted) await CheckGoneAsync(ps, ct);
+                // Every project this loop will read from the server starts reading now, a few at a
+                // time; the loop below still handles them one by one, in order, as before.
+                fetched = ReadAhead(reuse, ahead.Token);
                 foreach (var ps in state.Projects.Values.Where(p => p.Usable).ToArray())
                 {
                     if (mayGiveWay && GiveWay()) { refreshCut = true; break; }
@@ -1055,7 +1064,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     if (!ps.Archived)
                     {
                         IReadOnlyList<RemoteChange> changes;
-                        try { changes = await deps.Api.ListChangesAsync(ps.Id, ps.Cursor, ct); }
+                        try { changes = fetched.TryGetValue(ps.Id, out var early) ? (await early).Changes : await deps.Api.ListChangesAsync(ps.Id, ps.Cursor, ct); }
                         catch (ArmoryRpcException error) when (error.IsNotMember)
                         {
                             // P0001 "not a project member" (v0.3): no longer this person's.
@@ -1093,7 +1102,12 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     }
                     if (!moved && FilesStillKnown(ps)) { read.Add(ps.Id); continue; }
                     IReadOnlyList<RemoteFile> files;
-                    try { files = await deps.Api.ProjectFilesAsync(ps.Id, ct); }
+                    try
+                    {
+                        files = fetched.TryGetValue(ps.Id, out var early) && (await early).Files is { } got
+                            ? got
+                            : await deps.Api.ProjectFilesAsync(ps.Id, ct);
+                    }
                     catch (ArmoryRpcException error) when (error.IsNotMember)
                     {
                         // 42501 "not a project member" (v0.3): treated as the P0001 above.
@@ -1103,7 +1117,7 @@ public sealed partial class SyncEngine : IAsyncDisposable
                     }
                     read.Add(ps.Id);
                     KnowProject(ps, files);
-                    await ReadSharedFoldersAsync(ps, ct);
+                    await ReadSharedFoldersAsync(ps, ct, fetched.TryGetValue(ps.Id, out var ready) ? (await ready).Folders : null);
                 }
                 if (!refreshCut)
                 {
@@ -1128,6 +1142,14 @@ public sealed partial class SyncEngine : IAsyncDisposable
                 return true;
             }
             catch (Exception error) when (Stopped(error)) { MarkDirty(); return false; }
+            finally
+            {
+                // A read the loop never reached (it gave way, or stopped) is called off and
+                // its answer dropped, its failure included.
+                ahead.Cancel();
+                foreach (var task in fetched.Values)
+                    try { await task; } catch (Exception) { }
+            }
         }
         finally
         {
@@ -1141,6 +1163,46 @@ public sealed partial class SyncEngine : IAsyncDisposable
 
     // The project's files as last read are still the files: nothing moved in its change feed,
     // this computer wrote nothing there, its folder is the same, and they were read within FilesSafetyRefresh.
+    // One project's server reads, taken before the loop reaches it (incident f41bef27).
+    private sealed record ServerRead(IReadOnlyList<RemoteChange> Changes, IReadOnlyList<RemoteFile>? Files, IReadOnlyList<string>? Folders);
+
+    // Starts the reads of every project the refresh loop is about to read, at most
+    // ServerReadsAtOnce at a time. A project's reads keep their order (changes, then files,
+    // then shared folders), so its files are never older than the changes read with them.
+    // The same skips as the loop: archived, as read a moment ago, or quiet for now.
+    private Dictionary<Guid, Task<ServerRead>> ReadAhead(ReadReuse? reuse, CancellationToken ct)
+    {
+        Dictionary<Guid, Task<ServerRead>> reads = [];
+        if (options.ServerReadsAtOnce <= 1) return reads;
+        var gate = new SemaphoreSlim(options.ServerReadsAtOnce);
+        foreach (var ps in state.Projects.Values.Where(p => p.Usable && !p.Archived))
+        {
+            if (reuse is not null && !MustRead(reuse, ps)) continue;
+            if (QuietForNow(ps)) continue;
+            var (id, cursor, filesKnown) = (ps.Id, ps.Cursor, FilesStillKnown(ps));
+            var foldersDue = !(sharedFolderReads.TryGetValue(id, out var last) && Same(last.Folder, ps.Folder) &&
+                               deps.Clock.GetElapsedTime(last.At) < options.FilesSafetyRefresh);
+            reads[id] = ReadOneAsync(id, cursor, filesKnown, foldersDue, gate, ct);
+        }
+        return reads;
+    }
+
+    private async Task<ServerRead> ReadOneAsync(Guid id, long cursor, bool filesKnown, bool foldersDue, SemaphoreSlim gate, CancellationToken ct)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            var changes = await deps.Api.ListChangesAsync(id, cursor, ct);
+            if (changes.Count == 0 && filesKnown) return new(changes, null, null);
+            var files = await deps.Api.ProjectFilesAsync(id, ct);
+            var folders = foldersDue || changes.Any(c => c.Kind.StartsWith("folder_", StringComparison.Ordinal))
+                ? await deps.Api.FolderPathsAsync(id, ct)
+                : null;
+            return new(changes, files, folders);
+        }
+        finally { gate.Release(); }
+    }
+
     private bool FilesStillKnown(ProjectState ps)
         => remoteProjects.ContainsKey(ps.Id) && !projectsWritten.Contains(ps.Id) && !staleProjects.Contains(ps.Id) &&
            projectReads.TryGetValue(ps.Id, out var last) && string.Equals(last.Folder, ps.Folder, StringComparison.Ordinal) &&

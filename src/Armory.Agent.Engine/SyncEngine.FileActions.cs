@@ -55,11 +55,12 @@ public sealed partial class SyncEngine
     private readonly Dictionary<Guid, HashSet<string>> sharedFolders = [];
     private readonly Dictionary<Guid, (string Folder, long At)> sharedFolderReads = [];
 
-    private async Task ReadSharedFoldersAsync(ProjectState project, CancellationToken ct)
+    // `early` is the same read taken ahead of the loop (ReadAhead), used when the read is due.
+    private async Task ReadSharedFoldersAsync(ProjectState project, CancellationToken ct, IReadOnlyList<string>? early = null)
     {
         if (sharedFolderReads.TryGetValue(project.Id, out var last) && Same(last.Folder, project.Folder) &&
             deps.Clock.GetElapsedTime(last.At) < options.FilesSafetyRefresh) return;
-        if (await deps.Api.FolderPathsAsync(project.Id, ct) is not { } paths) return;
+        if ((early ?? await deps.Api.FolderPathsAsync(project.Id, ct)) is not { } paths) return;
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var relative in paths)
         {
